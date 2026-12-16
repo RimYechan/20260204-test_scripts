@@ -1,0 +1,3 @@
+*.csv
+# 실제 키가 들어간 원본 설정 파일
+falcon_config.json

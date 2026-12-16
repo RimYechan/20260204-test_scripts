@@ -1,0 +1,10 @@
+{
+  "TeamsWebhookUrl": "★★★ 여기에 새 웹훅 링크 붙여넣기 ★★★",
+
+  "ClientId": "여기에 기존 Client ID",
+  "ClientSecret": "여기에 기존 Secret",
+  "BaseUrl": "https://api.us-2.crowdstrike.com",
+
+  "SendWhenZero": false,
+  "ActiveSensorDays": 0
+}
