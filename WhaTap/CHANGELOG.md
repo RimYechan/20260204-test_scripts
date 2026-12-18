@@ -3,6 +3,15 @@
 버전 규칙: `주.부.수정` — 파일 이름(`WhaTap_TeamsReport_v<버전>.ps1`)과 스크립트 안 `VERSION`, git 태그를 같이 올린다.
 새 버전을 만들면 `run_report.cmd` 의 `SCRIPT=` 한 줄만 바꾼다.
 
+## v1.2.1 — 2026-12-18
+- **수정: VDI에서 구문 오류(Unexpected token / Missing closing …)로 실행 안 되던 문제**
+  - 원인: 복사·붙여넣기로 옮기며 BOM이 빠진 UTF-8 → PowerShell 5.1이 ANSI로 읽어 한글 뒤 따옴표가 깨짐
+  - `run_report.cmd` 가 .ps1 인코딩을 자동 판별(UTF-8 BOM 유무 / ANSI)해 깨끗한 UTF-8 BOM 사본을 %TEMP% 에 만들어 실행
+  - 설정 파일(whatap_config.json)도 UTF-8 / ANSI 자동 판별
+  - `-ScriptDir` 매개변수 추가 (실행기가 넘김: 로그·설정 위치 기준)
+- README: 파일 옮기는 법, ".ps1 직접 실행 금지", 구문 오류 문제 해결 추가
+- 삭제: `WhaTap_TeamsReport_v1.2.0.ps1`
+
 ## v1.2.0 — 2026-12-18
 - **PowerShell 버전으로 전환** (업무용 VDI: Node 미설치, Windows PowerShell 5.1 기본 내장)
 - `run_report.cmd`: 실행 정책 우회(-ExecutionPolicy Bypass) + UTF-8 콘솔로 ps1 실행

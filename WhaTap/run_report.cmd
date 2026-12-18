@@ -1,8 +1,22 @@
 @echo off
-rem 와탭 서버 리소스 Teams 보고 실행기 (업무용 VDI)
-rem 버전이 바뀌면 SCRIPT 한 줄만 고친다. 사용 예: run_report.cmd -Check
+rem WhaTap Teams report launcher (work VDI)
+rem Change only the SCRIPT line when the version changes. Example: run_report.cmd -Check
+rem Step 1 reads the .ps1 as UTF-8 (BOM or not) or ANSI and writes a clean UTF-8 BOM copy to %TEMP%.
+rem Step 2 runs that copy. So copy-paste / missing BOM / ANSI save cannot break the script.
 chcp 65001 >nul
-set SCRIPT=WhaTap_TeamsReport_v1.2.0.ps1
-cd /d "%~dp0"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0%SCRIPT%" %*
+set "SCRIPT=WhaTap_TeamsReport_v1.2.1.ps1"
+set "HERE=%~dp0"
+set "HERE_NS=%HERE:~0,-1%"
+set "RUNCOPY=%TEMP%\WhaTap_TeamsReport_run.ps1"
+cd /d "%HERE%"
+if not exist "%HERE%%SCRIPT%" (
+  echo [ERROR] %SCRIPT% not found in %HERE_NS%
+  exit /b 1
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$b = [IO.File]::ReadAllBytes('%HERE%%SCRIPT%'); try { $t = (New-Object Text.UTF8Encoding($false, $true)).GetString($b) } catch { $t = [Text.Encoding]::Default.GetString($b) }; [IO.File]::WriteAllText('%RUNCOPY%', $t.TrimStart([char]0xFEFF), (New-Object Text.UTF8Encoding($true)))"
+if errorlevel 1 (
+  echo [ERROR] failed to prepare %SCRIPT%
+  exit /b 1
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%RUNCOPY%" -ScriptDir "%HERE_NS%" %*
 exit /b %ERRORLEVEL%

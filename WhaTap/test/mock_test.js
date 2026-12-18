@@ -8,7 +8,6 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
-const SCRIPT = fs.readdirSync(ROOT).filter((f) => /^WhaTap_TeamsReport_v.*\.ps1$/.test(f)).sort().pop();
 const OUT = path.join(__dirname, '_out');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -41,7 +40,8 @@ srv.listen(0, '127.0.0.1', async () => {
   fs.writeFileSync(cfgPath, JSON.stringify({ apiBase: base, projects: [{ name: '웹키퍼', pcode: 999, token: 'TESTTOKEN' }],
     teamsWebhookUrl: base + '/teams', servers: [], retries: 0 }));
   const run = (...a) => new Promise((ok, ng) => {
-    require('child_process').execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, SCRIPT), '-Config', cfgPath, ...a],
+    // 실제 사용과 같게 run_report.cmd 실행기를 거친다
+    require('child_process').execFile('cmd.exe', ['/c', path.join(ROOT, 'run_report.cmd'), '-Config', cfgPath, ...a],
       { cwd: OUT }, (e, so, se) => (e ? ng(Object.assign(e, { so, se })) : ok(so)));
   });
   const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };

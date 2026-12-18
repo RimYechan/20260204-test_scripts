@@ -1,12 +1,13 @@
 ﻿<#
   WhaTap -> Microsoft Teams 서버 리소스 현황 보고
   ------------------------------------------------------------
-  버전   : 1.2.0  (2026-12-18)
+  버전   : 1.2.1  (2026-12-18)
   대상   : 사내 설치형 와탭 콘솔 (http://<콘솔 IP>:8080) - 리눅스 서버 에이전트 수치
   실행 PC: 업무용 클라우드 VDI (Windows PowerShell 5.1, 설치할 것 없음)
 
-  실행   : run_report.cmd [옵션]        (권장: 실행 정책 우회 포함)
-           또는 powershell -NoProfile -ExecutionPolicy Bypass -File WhaTap_TeamsReport_v1.2.0.ps1 [옵션]
+  실행   : run_report.cmd [옵션]   (꼭 이것으로 실행)
+           run_report.cmd 는 이 파일을 UTF-8로 직접 읽어 실행한다.
+           그래서 복사·붙여넣기로 옮겨 BOM이 빠지거나 ANSI로 저장돼도 구문 오류가 나지 않는다.
   옵션   :
     -Check       설정 검사 + 콘솔 접속 확인만 (Teams 전송 안 함)
     -TestTeams   와탭 조회 없이 Teams 테스트 카드만 전송
@@ -32,12 +33,15 @@ param(
   [switch]$TestTeams,
   [switch]$DryRun,
   [switch]$Dump,
-  [string]$Config
+  [string]$Config,
+  [string]$ScriptDir   # run_report.cmd 가 넘겨줌
 )
 
 $ErrorActionPreference = 'Stop'
-$VERSION = '1.2.0'
-$DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
+$VERSION = '1.2.1'
+if ($ScriptDir) { $DIR = $ScriptDir.TrimEnd('\') }
+elseif ($PSScriptRoot) { $DIR = $PSScriptRoot }
+else { $DIR = (Get-Location).Path }
 if (-not $Config) { $Config = Join-Path $DIR 'whatap_config.json' }
 $Config = [IO.Path]::GetFullPath($Config)
 $LOG_DIR = Join-Path $DIR 'logs'
@@ -107,7 +111,11 @@ function Read-Config {
     Stop-WithError "설정 파일 없음: $Config`n  whatap_config.example.json 을 복사해 whatap_config.json 으로 만드세요."
   }
   try {
-    $text = [IO.File]::ReadAllText($Config, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+    # UTF-8(BOM 유무 무관)로 읽고, 아니면 ANSI(메모장 기본 저장)로 읽는다
+    $bytes = [IO.File]::ReadAllBytes($Config)
+    try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
+    catch { $text = [Text.Encoding]::Default.GetString($bytes) }
+    $text = $text.TrimStart([char]0xFEFF)
     $raw = $JSON.DeserializeObject($text)
   } catch { Stop-WithError "설정 파일 JSON 오류: $($_.Exception.Message)" }
   if (-not (Test-Dict $raw)) { Stop-WithError '설정 파일 형식 오류: { ... } 객체여야 합니다.' }
