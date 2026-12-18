@@ -1,3 +1,6 @@
 # 한글 깨짐 방지: BOM과 줄바꿈을 그대로 보존
 *.ps1 -text
 *.json -text
+
+# WhaTap: 리눅스 cron 실행기는 LF 고정
+*.sh text eol=lf

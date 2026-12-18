@@ -1,3 +1,9 @@
 *.csv
 # 실제 키가 들어간 원본 설정 파일
 falcon_config.json
+
+# WhaTap: 실제 토큰·URL 설정과 실행 결과
+WhaTap/whatap_config.json
+WhaTap/logs/
+WhaTap/dump/
+WhaTap/test/_out/
