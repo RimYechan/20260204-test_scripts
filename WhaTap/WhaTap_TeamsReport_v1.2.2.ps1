@@ -1,7 +1,7 @@
 ﻿<#
   WhaTap -> Microsoft Teams 서버 리소스 현황 보고
   ------------------------------------------------------------
-  버전   : 1.2.1  (2026-12-18)
+  버전   : 1.2.2  (2026-12-18)
   대상   : 사내 설치형 와탭 콘솔 (http://<콘솔 IP>:8080) - 리눅스 서버 에이전트 수치
   실행 PC: 업무용 클라우드 VDI (Windows PowerShell 5.1, 설치할 것 없음)
 
@@ -38,11 +38,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$VERSION = '1.2.1'
+$VERSION = '1.2.2'
 if ($ScriptDir) { $DIR = $ScriptDir.TrimEnd('\') }
 elseif ($PSScriptRoot) { $DIR = $PSScriptRoot }
 else { $DIR = (Get-Location).Path }
-if (-not $Config) { $Config = Join-Path $DIR 'whatap_config.json' }
+if (-not $Config) {
+  $Config = Join-Path $DIR 'whatap_config.json'
+  # 메모장이 .txt 를 붙여 저장한 경우도 읽는다
+  if (-not (Test-Path $Config) -and (Test-Path "$Config.txt")) { $Config = "$Config.txt" }
+}
 $Config = [IO.Path]::GetFullPath($Config)
 $LOG_DIR = Join-Path $DIR 'logs'
 $DUMP_DIR = Join-Path $DIR 'dump'
@@ -61,16 +65,17 @@ function Get-Stamp {
   catch { $t = Get-Date }
   return $t.ToString('yyyy-MM-dd HH:mm:ss')
 }
+$script:SECRETS = @()   # 로그에서 가릴 값 (토큰, 웹훅 URL)
 function Write-Log([string]$Level, [string]$Msg) {
+  foreach ($x in $script:SECRETS) { if ($x) { $Msg = $Msg.Replace($x, '****') } }
   $line = "[$(Get-Stamp)] [$Level] $Msg"
-  if ($Level -eq 'ERROR') { [Console]::Error.WriteLine($line) } else { Write-Output $line }
+  if ($Level -eq 'ERROR') { [Console]::Error.WriteLine($line) } else { [Console]::Out.WriteLine($line) }
   try {
     if (-not (Test-Path $LOG_DIR)) { New-Item -ItemType Directory -Path $LOG_DIR | Out-Null }
     [IO.File]::AppendAllText((Join-Path $LOG_DIR ((Get-Stamp).Substring(0, 10) + '.log')), $line + "`r`n", $UTF8)
   } catch { }
 }
 function Stop-WithError([string]$Msg, [int]$Code = 1) { Write-Log 'ERROR' $Msg; exit $Code }
-function Hide-Secret($s) { if ($s) { return ([string]$s).Substring(0, [Math]::Min(4, ([string]$s).Length)) + '****' } return '' }
 
 # ---------------------------------------------------------------- JSON 헬퍼
 function Test-Dict($o) { return ($o -is [System.Collections.IDictionary]) }
@@ -94,7 +99,7 @@ function Limit-Pct($v) { if ($null -eq $v) { return $null } return [Math]::Max(0
 
 # ---------------------------------------------------------------- 설정
 function Find-Placeholders($o, [string]$Path, [System.Collections.ArrayList]$Out) {
-  if ($o -is [string]) { if ($o.Contains('<<직접입력')) { [void]$Out.Add("  - ${Path}: $o") }; return }
+  if ($o -is [string]) { if ($o.Contains('<<직접입력')) { [void]$Out.Add("  - ${Path}") }; return }
   if (Test-Dict $o) {
     foreach ($k in @($o.Keys)) {
       if ($k.StartsWith('_')) { continue }
@@ -104,6 +109,73 @@ function Find-Placeholders($o, [string]$Path, [System.Collections.ArrayList]$Out
   } elseif (Test-List $o) {
     for ($i = 0; $i -lt $o.Count; $i++) { Find-Placeholders $o[$i] "$Path[$i]" $Out }
   }
+}
+
+# 설정 JSON 을 검사하면서 흔한 실수를 고쳐 읽는다. 값(토큰·URL)은 절대 메시지에 넣지 않는다.
+#  고쳐 읽음: 둥근 따옴표, 특수 공백, 빠진 쉼표, 남는 쉼표, 따옴표 없는 서버 이름, "..." , "_설명" 줄
+#  못 고치면: 줄 번호 + 항목 이름 + 이유를 돌려준다
+function Repair-Json([string]$t) {
+  $q = [string][char]34
+  $t = $t -replace '[\u201C\u201D\u201E\u201F\uFF02]', $q
+  $t = $t -replace '[\u200B-\u200D\u2060\uFEFF]', '' -replace '[\u00A0\u3000]', ' '
+  $t = [regex]::Replace($t, '(?m)^[ \t]*"_[^\r\n]*', '')
+  $known = 'apiBase', 'projects', 'name', 'pcode', 'token', 'teamsWebhookUrl', 'title', 'sendMode', 'servers', 'thresholds', 'cpu', 'mem', 'disk', 'warn', 'crit', 'apiPaths', 'sm', 'timezone', 'timeoutMs', 'timeoutSec', 'retries'
+  $rx = New-Object regex '\G(?:(?<ws>\s+)|(?<str>"(?:[^"\\\r\n]|\\["\\/bfnrtu])*")|(?<p>[{}\[\]:,])|(?<bare>[^\s{}\[\]:,"]+))'
+  $out = New-Object Text.StringBuilder
+  $stack = New-Object System.Collections.Stack
+  $state = 'V'; $comma = $false; $key = ''; $pos = 0; $why = ''
+  while ($pos -lt $t.Length) {
+    $m = $rx.Match($t, $pos)
+    if (-not $m.Success) { $why = '큰따옴표가 같은 줄에서 닫히지 않음'; break }
+    if ($m.Groups['ws'].Success) { $pos += $m.Length; continue }
+    $v = $m.Value
+    $isStr = $m.Groups['str'].Success; $isBare = $m.Groups['bare'].Success
+    $top = if ($stack.Count) { $stack.Peek() } else { '' }
+    if ($state -eq 'E') { $why = '마지막 } 뒤에 글자가 더 있음'; break }
+    if ($state -eq 'S' -and $v -ne ',' -and $v -ne '}' -and $v -ne ']') {
+      if ($v -eq ':' -or ($isBare -and $top -eq '{')) { $why = '값 뒤에 엉뚱한 글자가 있음 (따옴표 위치 확인)'; break }
+      $comma = $true; $state = if ($top -eq '{') { 'K' } else { 'V' }   # 빠진 쉼표 보충
+    }
+    if ($v -eq ',') {
+      if ($state -eq 'S') { $comma = $true; $state = if ($top -eq '{') { 'K' } else { 'V' } }
+      elseif (-not ($state -eq 'K' -or ($state -eq 'V' -and $top -eq '['))) { $why = '값이 비어 있음'; break }
+    } elseif ($v -eq '}' -or $v -eq ']') {
+      $open = if ($v -eq '}') { '{' } else { '[' }
+      if ($top -ne $open) { $why = "괄호 짝이 안 맞음 ($v)"; break }
+      if ($state -eq 'C' -or ($state -eq 'V' -and $top -eq '{')) { $why = '값이 비어 있음'; break }
+      [void]$out.Append($v); [void]$stack.Pop(); $comma = $false
+      $state = if ($stack.Count) { 'S' } else { 'E' }
+    } elseif ($state -eq 'C') {
+      if ($v -ne ':') { $why = '항목 이름 뒤에 : 가 없음'; break }
+      [void]$out.Append(':'); $state = 'V'
+    } elseif ($state -eq 'K') {
+      if (-not $isStr) { $why = '항목 이름에 큰따옴표가 없음'; break }
+      if ($comma) { [void]$out.Append(','); $comma = $false }
+      [void]$out.Append($v); $key = $v.Trim([char]34); $state = 'C'
+    } else {
+      $emit = $v
+      if ($v -eq ':') { $why = ': 가 두 번 들어감'; break }
+      if (-not $stack.Count -and $v -ne '{') { $why = '맨 앞에 { 가 없음'; break }
+      if ($isBare -and $v -notmatch '^(-?\d+(\.\d+)?|true|false|null)$') {
+        if ($top -ne '[') { $why = '값에 큰따옴표가 없음'; break }
+        if ($v -match '^[.\u2026]+$') { $pos += $m.Length; continue }   # 예시의 ... 은 무시
+        $emit = $q + $v.Replace('\', '\\') + $q
+      }
+      if ($comma) { [void]$out.Append(','); $comma = $false }
+      [void]$out.Append($emit)
+      if ($v -eq '{' -or $v -eq '[') { $stack.Push($v); $state = if ($v -eq '{') { 'K' } else { 'V' } } else { $state = 'S' }
+    }
+    $pos += $m.Length
+  }
+  if (-not $why -and $state -ne 'E') { $why = if ($stack.Count) { '닫는 괄호 } 또는 ] 가 빠짐' } else { '내용이 비어 있음' } }
+  $msg = ''
+  if ($why) {
+    $ln = $t.Substring(0, [Math]::Min($pos, $t.Length)).Split([char]10).Count
+    $msg = "${ln}번째 줄"
+    if ($known -contains $key) { $msg += " · $key 근처" }
+    $msg += " · $why"
+  }
+  return @{ text = $out.ToString(); error = $msg }
 }
 
 function Read-Config {
@@ -116,8 +188,11 @@ function Read-Config {
     try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
     catch { $text = [Text.Encoding]::Default.GetString($bytes) }
     $text = $text.TrimStart([char]0xFEFF)
-    $raw = $JSON.DeserializeObject($text)
-  } catch { Stop-WithError "설정 파일 JSON 오류: $($_.Exception.Message)" }
+  } catch { Stop-WithError "설정 파일을 열 수 없음: $Config" }
+  $fix = Repair-Json $text
+  if ($fix.error) { Stop-WithError "설정 파일 오류: $($fix.error) ($Config)" }
+  # 예외 메시지에는 설정 원문(토큰 포함)이 들어 있으므로 출력하지 않는다
+  try { $raw = $JSON.DeserializeObject($fix.text) } catch { Stop-WithError "설정 파일 오류: 형식을 해석하지 못함 ($Config)" }
   if (-not (Test-Dict $raw)) { Stop-WithError '설정 파일 형식 오류: { ... } 객체여야 합니다.' }
 
   $left = New-Object System.Collections.ArrayList
@@ -145,6 +220,11 @@ function Read-Config {
     } else { $cfg[$k] = $raw[$k] }
   }
   $cfg.projects = @($cfg.projects)
+  foreach ($p in $cfg.projects) { if ((Test-Dict $p) -and (Test-Has $p 'token')) { $p['token'] = ([string]$p['token']).Trim() } }
+  $cfg.teamsWebhookUrl = ([string]$cfg.teamsWebhookUrl).Trim()
+  # 주소창에서 통째로 복사한 http://IP:8080/v2/... 도 허용
+  $cfg.apiBase = ([string]$cfg.apiBase).Trim() -replace '^(https?://[^/]+)/v2(/.*)?$', '$1'
+  $script:SECRETS = @($cfg.teamsWebhookUrl) + @($cfg.projects | ForEach-Object { Get-Key $_ 'token' })
   $cfg.servers = @($cfg.servers | ForEach-Object { [string]$_ })
   if (-not $TestTeams -and $cfg.projects.Count -eq 0) { Stop-WithError '설정에 projects(pcode, token)가 없습니다.' }
   if (-not $DryRun -and -not $Check -and -not $cfg.teamsWebhookUrl) { Stop-WithError '설정에 teamsWebhookUrl이 없습니다.' }
@@ -416,7 +496,7 @@ foreach ($p in $cfg.projects) {
     $sv = Get-ProjectServers $cfg $proj
     [void]$projects.Add(@{ name = $name; servers = $sv; error = $null })
     $sum = ($sv | ForEach-Object { "$($_.name)=$($_.level)[$(Format-Pct $_.cpu)/$(Format-Pct $_.mem)/$(Format-Pct $_.disk)]" }) -join ' '
-    Write-Log 'INFO' "${name}(pcode $($p.pcode), token $(Hide-Secret $p.token)): 서버 $($sv.Count)대 $sum"
+    Write-Log 'INFO' "${name}(pcode $($p.pcode), token ****): 서버 $($sv.Count)대 $sum"
   } catch {
     [void]$projects.Add(@{ name = $name; servers = @(); error = "$_" })
     Write-Log 'ERROR' "$name 조회 실패: $_"

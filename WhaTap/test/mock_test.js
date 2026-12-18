@@ -105,6 +105,31 @@ srv.listen(0, '127.0.0.1', async () => {
     try { await run('-Check'); assert(false, 'apiBase 누락 시 중단'); }
     catch (e) { assert(e.code === 1 && (e.se + e.so).includes('apiBase'), 'apiBase 누락 시 중단'); }
 
+    // -Dump: 로그 문구가 조회 결과에 섞이지 않음
+    const good = { apiBase: base, projects: [{ name: 'wk', pcode: 999, token: 'TESTTOKEN' }], teamsWebhookUrl: base + '/teams', servers: [], retries: 0 };
+    fs.writeFileSync(cfgPath, JSON.stringify(good));
+    const dm = await run('-Check', '-Dump');
+    assert(dm.includes('점검 통과') && dm.includes('원본 저장'), '-Dump 와 함께 조회');
+
+    // 깨진 설정 → 고쳐 읽음
+    const mk = (o = {}) => '{\n  "_설명": "메모",\n  "apiBase": "' + base + '",\n  "projects": [\n    { "name": "wk", "pcode": 4, "token": "TESTTOKEN" }\n  ],\n  "teamsWebhookUrl": ' + (o.url || '"' + base + '/teams"') + (o.c ?? ',') + '\n' + (o.memo || '') + '  "servers": ' + (o.sv || '[]') + (o.tail || '') + '\n}\n';
+    const okCase = async (n, txt) => { fs.writeFileSync(cfgPath, txt); try { assert((await run('-Check')).includes('점검 통과'), '고쳐 읽기: ' + n); } catch (e) { assert(false, n + ' ' + e.so + e.se); } };
+    await okCase('역슬래시 빠진 설명 줄', mk({ memo: '  "_servers_설명": "예: ["wk-01", "wk-02"]",\n' }));
+    await okCase('둥근 따옴표', mk({ sv: '[“wk-01”]' }));
+    await okCase('따옴표 없는 이름', mk({ sv: '[wk-01]' }));
+    await okCase('예시의 ...', mk({ sv: '["wk-01", ...]' }));
+    await okCase('빠진 쉼표', mk({ c: '' }));
+    await okCase('남는 쉼표', mk({ sv: '["wk-01",]', tail: ',' }));
+    await okCase('특수 공백·CRLF', mk().replace(/  /g, '\u00a0 ').replace(/\n/g, '\r\n'));
+    await okCase('주소창 전체 복사', mk().replace(base + '"', base + '/v2/project/sms/4/dashboard"'));
+
+    // 못 고치는 설정 → 위치만 알리고 값은 안 찍음
+    const badCase = async (n, txt, want) => { fs.writeFileSync(cfgPath, txt); try { await run('-Check'); assert(false, n); } catch (e) {
+      const all = e.so + e.se; assert(e.code === 1 && want.every((w) => all.includes(w)) && !all.includes('TESTTOKEN') && !all.includes('SECRETURL'), '위치 안내: ' + n); if (process.exitCode) console.log(all); } };
+    await badCase('URL 따옴표 없음', mk({ url: 'https://SECRETURL' }), ['7번째 줄', 'teamsWebhookUrl']);
+    await badCase('URL 줄바꿈', mk({ url: '"https://SECRETURL\n/abc"' }), ['7번째 줄', 'teamsWebhookUrl']);
+    await badCase('닫는 괄호 없음', mk().replace(/\}\n$/, ''), ['닫는 괄호']);
+
     // 로그에 토큰 원문 없음
     const logs = fs.readdirSync(path.join(ROOT, 'logs')).map((f) => fs.readFileSync(path.join(ROOT, 'logs', f), 'utf8')).join('');
     assert(!logs.includes('TESTTOKEN'), '로그에 토큰 원문 없음');

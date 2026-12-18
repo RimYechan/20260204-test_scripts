@@ -1,4 +1,4 @@
-# WhaTap → Teams 서버 리소스 현황 보고 (v1.2.1, PowerShell)
+# WhaTap → Teams 서버 리소스 현황 보고 (v1.2.2, PowerShell)
 
 사내 와탭 콘솔에서 리눅스 서버 6대의 CPU / 메모리 / 디스크 사용률을 가져와, 정해진 시간마다 Teams 채널에 표로 올린다.
 **업무용 클라우드 VDI**에서 실행한다. 설치할 프로그램은 없다 (Windows PowerShell 5.1 기본 내장).
@@ -34,7 +34,7 @@
 
 | 파일 | 넣는 곳 | 하는 일 |
 |---|---|---|
-| `WhaTap_TeamsReport_v1.2.1.ps1` | `C:\WhaTapReport\` | 본체 |
+| `WhaTap_TeamsReport_v1.2.2.ps1` | `C:\WhaTapReport\` | 본체 |
 | `run_report.cmd` | `C:\WhaTapReport\` | 실행기 (스케줄러용) |
 | `whatap_config.example.json` | `C:\WhaTapReport\` | 설정 견본 |
 
@@ -42,7 +42,7 @@
 
 3. 옮기는 방법 (둘 중 하나)
    - **권장**: GitHub에서 파일을 열고 오른쪽 위 **다운로드 버튼(Download raw file)** 으로 파일째 받는다.
-   - 복사·붙여넣기로 메모장에 옮겨도 된다. 저장할 때 인코딩은 아무거나 괜찮다 (v1.2.1부터 실행기가 알아서 읽음).
+   - 복사·붙여넣기로 메모장에 옮겨도 된다. 저장할 때 인코딩은 아무거나 괜찮다 (실행기가 알아서 읽음).
      - 단, 파일 이름과 확장자(`.ps1`, `.cmd`, `.json`)는 정확히. 메모장이 `.txt` 를 붙이지 않게 "파일 형식: 모든 파일" 선택.
 4. 파일을 인터넷에서 받았다면 **차단 해제**: 파일 우클릭 → 속성 → 아래쪽 `차단 해제` 체크 → 확인 (3개 모두)
 5. **`.ps1` 파일을 직접 실행하지 않는다.** 항상 `run_report.cmd` 로 실행한다.
@@ -50,7 +50,7 @@
 넣은 뒤 모습:
 ```
 C:\WhaTapReport\
- ├─ WhaTap_TeamsReport_v1.2.1.ps1
+ ├─ WhaTap_TeamsReport_v1.2.2.ps1
  ├─ run_report.cmd
  ├─ whatap_config.example.json
  └─ whatap_config.json        ← 3단계에서 만든다
@@ -77,12 +77,12 @@ C:\WhaTapReport\
 | `token` | `"<<직접입력: 와탭 프로젝트 API 토큰>>"` | `"ABCD1234..."` |
 | `teamsWebhookUrl` | `"<<직접입력: Teams 워크플로 웹훅 URL>>"` | `"https://....logic.azure.com/..."` |
 
-확인할 값:
+확인할 값 (`thresholds`, `sendMode` 는 견본에 없음. 바꿀 때만 줄을 추가):
 
 | 항목 | 기본값 | 바꿀 때 |
 |---|---|---|
 | `pcode` | `4` | 2단계에서 본 숫자가 다르면 |
-| `servers` | `[]` = 전부 | 6대만 고정: `["서버이름1", "서버이름2", ...]` (콘솔에 보이는 이름 그대로) |
+| `servers` | `[]` = 전부 | 6대만 고정: `["서버이름1", "서버이름2"]` (콘솔에 보이는 이름 그대로) |
 | `thresholds` | CPU 70/90 · MEM 80/90 · DISK 80/90 | 주의/위험 기준 % |
 | `sendMode` | `"always"` | `"issues"` = 이상 있을 때만 보냄 |
 
@@ -92,7 +92,7 @@ C:\WhaTapReport\
 `<<직접입력` 이 하나라도 남아 있으면 실행할 때 이렇게 알려 주고 멈춘다:
 ```
 [ERROR] 직접 입력하지 않은 값이 1개 있습니다 (C:\WhaTapReport\whatap_config.json):
-  - projects[0].token: <<직접입력: 와탭 프로젝트 API 토큰>>
+  - projects[0].token
 ```
 
 ---
@@ -144,14 +144,14 @@ schtasks /Delete /TN "WhaTap Teams Report" /F
 | 증상 (로그 / 화면) | 원인 | 조치 |
 |---|---|---|
 | `직접 입력하지 않은 값이 N개` | 설정에 `<<직접입력` 남음 | 표시된 항목 채우기 |
-| `설정 파일 JSON 오류` | 따옴표·쉼표 깨짐 | 견본에서 다시 복사해 값만 바꾸기 |
+| `설정 파일 오류: N번째 줄 · 항목 근처 · 이유` | 따옴표·괄호 깨짐 | 표시된 줄만 고치기. 둥근 따옴표, 빠지거나 남는 쉼표, 따옴표 없는 서버 이름은 자동으로 고쳐 읽음 |
 | `원격 서버에 연결할 수 없습니다` | 콘솔 IP·포트 틀림 / VDI→콘솔 막힘 | 브라우저 주소창 IP와 비교 |
 | `HTTP 401` / `HTTP 403` | 토큰 또는 pcode 틀림 | 2단계 다시 |
 | `HTTP 404` | 콘솔의 Open API 경로가 다름 | 설정 `apiPaths` 확인, 원본 공유 |
 | `응답에서 서버를 찾지 못함` | 응답 구조가 문서와 다름 | `-DryRun -Dump` 원본 공유 |
 | `Teams 전송 실패` | 웹훅 URL 틀림 / VDI에서 차단 | URL 재확인, 사내 보안 담당에 허용 요청 |
 | `스크립트를 실행할 수 없으므로` | 그룹 정책이 실행 정책 강제 | `run_report.cmd` 로 실행했는지 확인 → 그래도 안 되면 IT 담당 문의 |
-| `Unexpected token` / `Missing closing` 등 빨간 구문 오류 다수 | `.ps1` 을 직접 실행했거나 v1.2.0 실행기 사용 | v1.2.1 의 `run_report.cmd` 로 실행 |
+| `Unexpected token` / `Missing closing` 등 빨간 구문 오류 다수 | `.ps1` 을 직접 실행했거나 v1.2.0 실행기 사용 | 최신 `run_report.cmd` 로 실행 |
 | 카드 한글 깨짐 | 설정 파일 인코딩 문제 | 메모장에서 UTF-8로 다시 저장 |
 
 종료 코드: `0` 성공 / `1` 설정·전송·점검 오류 / `2` 모든 프로젝트 조회 실패

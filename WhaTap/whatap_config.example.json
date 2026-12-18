@@ -1,32 +1,8 @@
 {
-  "_설명": "이 파일을 whatap_config.json 으로 복사하고 <<직접입력: ...>> 를 모두 실제 값으로 바꾸세요. 하나라도 남으면 스크립트가 어느 항목인지 알려 주고 멈춥니다.",
-
   "apiBase": "http://<<직접입력: 와탭 콘솔 IP>>:8080",
-
   "projects": [
-    {
-      "name": "웹키퍼",
-      "pcode": 4,
-      "token": "<<직접입력: 와탭 프로젝트 API 토큰>>"
-    }
+    { "name": "웹키퍼", "pcode": 4, "token": "<<직접입력: 와탭 프로젝트 API 토큰>>" }
   ],
-
   "teamsWebhookUrl": "<<직접입력: Teams 워크플로 웹훅 URL>>",
-
-  "title": "서버 리소스 현황",
-  "sendMode": "always",
-
-  "_servers_설명": "비워 두면 프로젝트의 서버 전부. 6대만 고정하려면 콘솔에 보이는 서버 이름을 적으세요. 예: [\"wk-01\", \"wk-02\"]",
-  "servers": [],
-
-  "thresholds": {
-    "cpu":  { "warn": 70, "crit": 90 },
-    "mem":  { "warn": 80, "crit": 90 },
-    "disk": { "warn": 80, "crit": 90 }
-  },
-
-  "apiPaths": { "sm": "/open/json/sm", "cpu": "/open/json/infra_cpu" },
-  "timezone": "Asia/Seoul",
-  "timeoutMs": 15000,
-  "retries": 2
+  "servers": []
 }
