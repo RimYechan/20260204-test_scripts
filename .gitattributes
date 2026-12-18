@@ -4,3 +4,4 @@
 
 # WhaTap: 리눅스 cron 실행기는 LF 고정
 *.sh text eol=lf
+*.cmd -text
