@@ -1,7 +1,16 @@
 # 변경 이력
 
-버전 규칙: `주.부.수정` — 파일 이름(`WhaTap_TeamsReport_v<버전>.js`)과 스크립트 안 `VERSION`, git 태그를 같이 올린다.
-새 버전을 만들면 `run_report.cmd` / `run_report.sh` 의 `SCRIPT=` 한 줄만 바꾼다.
+버전 규칙: `주.부.수정` — 파일 이름(`WhaTap_TeamsReport_v<버전>.ps1`)과 스크립트 안 `VERSION`, git 태그를 같이 올린다.
+새 버전을 만들면 `run_report.cmd` 의 `SCRIPT=` 한 줄만 바꾼다.
+
+## v1.2.0 — 2026-12-18
+- **PowerShell 버전으로 전환** (업무용 VDI: Node 미설치, Windows PowerShell 5.1 기본 내장)
+- `run_report.cmd`: 실행 정책 우회(-ExecutionPolicy Bypass) + UTF-8 콘솔로 ps1 실행
+- 옵션 이름: `-Check`, `-TestTeams`, `-DryRun`, `-Dump`, `-Config`
+- 한글 보존: 스크립트 UTF-8 BOM, 응답은 바이트를 UTF-8로 직접 해석, Teams 전송도 UTF-8 바이트
+- README를 VDI 기준 단계별 가이드로 재작성 (파일 위치, 직접입력, 실행 순서, 작업 스케줄러, 문제 해결)
+- 삭제: `WhaTap_TeamsReport_v1.1.0.js`, `run_report.sh` (Node·Linux용, 더 이상 사용 안 함)
+- 설정 파일 형식은 v1.1.0과 같음
 
 ## v1.1.0 — 2026-12-18
 - 사내 설치형 와탭 콘솔 기준으로 변경: `apiBase` 기본값 제거(필수), 예시 `http://<콘솔 IP>:8080`, pcode 4

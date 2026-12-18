@@ -1,0 +1,436 @@
+﻿<#
+  WhaTap -> Microsoft Teams 서버 리소스 현황 보고
+  ------------------------------------------------------------
+  버전   : 1.2.0  (2026-12-18)
+  대상   : 사내 설치형 와탭 콘솔 (http://<콘솔 IP>:8080) - 리눅스 서버 에이전트 수치
+  실행 PC: 업무용 클라우드 VDI (Windows PowerShell 5.1, 설치할 것 없음)
+
+  실행   : run_report.cmd [옵션]        (권장: 실행 정책 우회 포함)
+           또는 powershell -NoProfile -ExecutionPolicy Bypass -File WhaTap_TeamsReport_v1.2.0.ps1 [옵션]
+  옵션   :
+    -Check       설정 검사 + 콘솔 접속 확인만 (Teams 전송 안 함)
+    -TestTeams   와탭 조회 없이 Teams 테스트 카드만 전송
+    -DryRun      Teams로 보내지 않고 카드 JSON만 출력
+    -Dump        와탭 API 원본 응답을 dump\ 폴더에 저장 (필드 확인용)
+    -Config 경로 설정 파일 지정 (기본: 같은 폴더 whatap_config.json)
+
+  직접입력: whatap_config.json 의 "<<직접입력: ...>>" 를 모두 바꿔야 실행된다.
+
+  데이터 : GET {apiBase}{apiPaths.sm}  기본 /open/json/sm
+           - CPU   : snapshot.cpu.idle -> 100 - idle (없으면 usr+sys)
+           - 메모리: snapshot.memory.pused (없으면 used/total)
+           - 디스크: snapshot.disk[마운트].usedPercent 중 최댓값
+           보조   : GET {apiBase}{apiPaths.cpu} 기본 /open/json/infra_cpu (CPU 값이 없을 때)
+           ※ 필드 이름은 와탭 문서 기준. 처음 한 번은 -DryRun -Dump 로 확인.
+
+  종료 코드: 0 성공 / 1 설정·전송·점검 오류 / 2 모든 프로젝트 조회 실패
+  변경 이력은 CHANGELOG.md 참고.
+#>
+[CmdletBinding()]
+param(
+  [switch]$Check,
+  [switch]$TestTeams,
+  [switch]$DryRun,
+  [switch]$Dump,
+  [string]$Config
+)
+
+$ErrorActionPreference = 'Stop'
+$VERSION = '1.2.0'
+$DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $Config) { $Config = Join-Path $DIR 'whatap_config.json' }
+$Config = [IO.Path]::GetFullPath($Config)
+$LOG_DIR = Join-Path $DIR 'logs'
+$DUMP_DIR = Join-Path $DIR 'dump'
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.Web.Extensions
+$JSON = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$JSON.MaxJsonLength = [int]::MaxValue
+$JSON.RecursionLimit = 200
+$UTF8 = New-Object System.Text.UTF8Encoding($false)
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+
+# ---------------------------------------------------------------- 로그
+function Get-Stamp {
+  try { $t = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'Korea Standard Time') }
+  catch { $t = Get-Date }
+  return $t.ToString('yyyy-MM-dd HH:mm:ss')
+}
+function Write-Log([string]$Level, [string]$Msg) {
+  $line = "[$(Get-Stamp)] [$Level] $Msg"
+  if ($Level -eq 'ERROR') { [Console]::Error.WriteLine($line) } else { Write-Output $line }
+  try {
+    if (-not (Test-Path $LOG_DIR)) { New-Item -ItemType Directory -Path $LOG_DIR | Out-Null }
+    [IO.File]::AppendAllText((Join-Path $LOG_DIR ((Get-Stamp).Substring(0, 10) + '.log')), $line + "`r`n", $UTF8)
+  } catch { }
+}
+function Stop-WithError([string]$Msg, [int]$Code = 1) { Write-Log 'ERROR' $Msg; exit $Code }
+function Hide-Secret($s) { if ($s) { return ([string]$s).Substring(0, [Math]::Min(4, ([string]$s).Length)) + '****' } return '' }
+
+# ---------------------------------------------------------------- JSON 헬퍼
+function Test-Dict($o) { return ($o -is [System.Collections.IDictionary]) }
+function Test-List($o) { return ($o -is [System.Collections.IList]) -and -not ($o -is [string]) }
+# JavaScriptSerializer 의 Dictionary 는 .Contains() 를 PowerShell에서 못 부르므로 Keys 로 확인
+function Test-Has($o, [string]$k) { return (Test-Dict $o) -and (@($o.Keys) -contains $k) }
+function Get-Key($o, [string[]]$Keys) {
+  if (-not (Test-Dict $o)) { return $null }
+  # 배열 값은 , 로 감싸서 돌려준다 (요소 1개짜리 배열이 풀리지 않게)
+  foreach ($k in $Keys) { if ((Test-Has $o $k) -and $null -ne $o[$k]) { $v = $o[$k]; if (Test-List $v) { return , $v } return $v } }
+  return $null
+}
+function ConvertTo-Num($v) {
+  if ($null -eq $v) { return $null }
+  if ($v -is [bool]) { return $null }
+  $d = 0.0
+  if ([double]::TryParse([string]$v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $d }
+  return $null
+}
+function Limit-Pct($v) { if ($null -eq $v) { return $null } return [Math]::Max(0.0, [Math]::Min(100.0, [double]$v)) }
+
+# ---------------------------------------------------------------- 설정
+function Find-Placeholders($o, [string]$Path, [System.Collections.ArrayList]$Out) {
+  if ($o -is [string]) { if ($o.Contains('<<직접입력')) { [void]$Out.Add("  - ${Path}: $o") }; return }
+  if (Test-Dict $o) {
+    foreach ($k in @($o.Keys)) {
+      if ($k.StartsWith('_')) { continue }
+      $p = if ($Path) { "$Path.$k" } else { $k }
+      Find-Placeholders $o[$k] $p $Out
+    }
+  } elseif (Test-List $o) {
+    for ($i = 0; $i -lt $o.Count; $i++) { Find-Placeholders $o[$i] "$Path[$i]" $Out }
+  }
+}
+
+function Read-Config {
+  if (-not (Test-Path $Config)) {
+    Stop-WithError "설정 파일 없음: $Config`n  whatap_config.example.json 을 복사해 whatap_config.json 으로 만드세요."
+  }
+  try {
+    $text = [IO.File]::ReadAllText($Config, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+    $raw = $JSON.DeserializeObject($text)
+  } catch { Stop-WithError "설정 파일 JSON 오류: $($_.Exception.Message)" }
+  if (-not (Test-Dict $raw)) { Stop-WithError '설정 파일 형식 오류: { ... } 객체여야 합니다.' }
+
+  $left = New-Object System.Collections.ArrayList
+  Find-Placeholders $raw '' $left
+  if ($left.Count -gt 0) {
+    Stop-WithError ("직접 입력하지 않은 값이 $($left.Count)개 있습니다 ($Config):`n" + ($left -join "`n"))
+  }
+
+  $cfg = @{
+    apiBase = ''; projects = @(); teamsWebhookUrl = ''; title = '서버 리소스 현황'
+    sendMode = 'always'; servers = @(); timeoutSec = 15; retries = 2
+    apiPaths = @{ sm = '/open/json/sm'; cpu = '/open/json/infra_cpu' }
+    thresholds = @{
+      cpu  = @{ warn = 70; crit = 90 }
+      mem  = @{ warn = 80; crit = 90 }
+      disk = @{ warn = 80; crit = 90 }
+    }
+  }
+  foreach ($k in @($raw.Keys)) {
+    if ($k.StartsWith('_')) { continue }
+    if ($k -eq 'apiPaths' -or $k -eq 'thresholds') {
+      if (Test-Dict $raw[$k]) { foreach ($kk in @($raw[$k].Keys)) { $cfg[$k][$kk] = $raw[$k][$kk] } }
+    } elseif ($k -eq 'timeoutMs') {
+      $cfg.timeoutSec = [Math]::Max(1, [int]([double]$raw[$k] / 1000))
+    } else { $cfg[$k] = $raw[$k] }
+  }
+  $cfg.projects = @($cfg.projects)
+  $cfg.servers = @($cfg.servers | ForEach-Object { [string]$_ })
+  if (-not $TestTeams -and $cfg.projects.Count -eq 0) { Stop-WithError '설정에 projects(pcode, token)가 없습니다.' }
+  if (-not $DryRun -and -not $Check -and -not $cfg.teamsWebhookUrl) { Stop-WithError '설정에 teamsWebhookUrl이 없습니다.' }
+  if (-not $TestTeams) {
+    if (-not $cfg.apiBase) { Stop-WithError '설정에 apiBase(와탭 콘솔 주소)가 없습니다. 예: http://10.0.0.1:8080' }
+    if ($cfg.apiBase -notmatch '^https?://') { Stop-WithError "apiBase는 http:// 또는 https:// 로 시작해야 합니다: $($cfg.apiBase)" }
+  }
+  $cfg.apiBase = ([string]$cfg.apiBase).TrimEnd('/')
+  return $cfg
+}
+
+# ---------------------------------------------------------------- HTTP
+function Invoke-Http($Cfg, [string]$Method, [string]$Url, [hashtable]$Headers, [string]$Body) {
+  $last = $null
+  for ($i = 0; $i -le [int]$Cfg.retries; $i++) {
+    try {
+      $p = @{ Uri = $Url; Method = $Method; UseBasicParsing = $true; TimeoutSec = [int]$Cfg.timeoutSec }
+      if ($Headers) { $p.Headers = $Headers }
+      if ($null -ne $Body -and $Body -ne '') {
+        $p.Body = $UTF8.GetBytes($Body)
+        $p.ContentType = 'application/json; charset=utf-8'
+      }
+      $r = Invoke-WebRequest @p
+      # 응답 문자셋이 없어도 한글이 깨지지 않게 바이트를 UTF-8로 직접 읽는다
+      return $UTF8.GetString($r.RawContentStream.ToArray())
+    } catch {
+      $msg = $_.Exception.Message
+      $resp = $_.Exception.Response
+      if ($resp) { try { $msg = "HTTP $([int]$resp.StatusCode) $($resp.StatusDescription)" } catch { } }
+      $last = $msg
+      if ($i -lt [int]$Cfg.retries) { Start-Sleep -Seconds (2 * ($i + 1)) }
+    }
+  }
+  throw $last
+}
+
+function Get-WhaTap($Cfg, $Project, [string]$ApiPath) {
+  $h = @{ 'x-whatap-token' = [string]$Project.token; 'x-whatap-pcode' = [string]$Project.pcode; 'Accept' = 'application/json' }
+  $text = Invoke-Http $Cfg 'GET' ($Cfg.apiBase + $ApiPath) $h $null
+  try { $j = $JSON.DeserializeObject($text) }
+  catch { $s = $text; if ($s.Length -gt 120) { $s = $s.Substring(0, 120) }; throw "$ApiPath 응답이 JSON이 아님: $s" }
+  if ($Dump) {
+    if (-not (Test-Path $DUMP_DIR)) { New-Item -ItemType Directory -Path $DUMP_DIR | Out-Null }
+    $f = Join-Path $DUMP_DIR ("{0}_{1}_{2}.json" -f $Project.pcode, ($ApiPath -replace '[\\/]', '_'), (Get-Date).ToString('yyyyMMdd_HHmmss'))
+    [IO.File]::WriteAllText($f, $text, $UTF8)
+    Write-Log 'INFO' "원본 저장: $f"
+  }
+  return , $j
+}
+
+# ---------------------------------------------------------------- 응답 해석 (방어적)
+function Test-ServerItem($x) { return (Test-Dict $x) -and ((Test-Has $x 'oid') -or (Test-Has $x 'oname')) }
+
+function Find-ServerArray($j) {
+  $cands = @(
+    (Get-Key (Get-Key $j 'values') 'servers'), (Get-Key (Get-Key $j 'data') 'servers'), (Get-Key $j 'servers'),
+    (Get-Key $j 'values'), (Get-Key $j 'data'), $j
+  )
+  foreach ($c in $cands) {
+    if (Test-List $c) { foreach ($x in $c) { if (Test-ServerItem $x) { return , @($c) } } }
+  }
+  foreach ($c in $cands) {
+    if ((Test-Dict $c) -and $c.Count -gt 0) {
+      $vals = @($c.Values); $ok = $true
+      foreach ($x in $vals) { if (-not ((Test-Dict $x) -and ((Test-Has $x 'oname') -or (Test-Has $x 'snapshot')))) { $ok = $false; break } }
+      if ($ok) { return , $vals }
+    }
+  }
+  return , @()
+}
+
+function Get-CpuPct($cpu) {
+  if (-not (Test-Dict $cpu)) { return $null }
+  $idle = ConvertTo-Num (Get-Key $cpu 'idle')
+  if ($null -ne $idle) { return Limit-Pct (100 - $idle) }
+  $usr = ConvertTo-Num (Get-Key $cpu 'usr', 'user'); $sys = ConvertTo-Num (Get-Key $cpu 'sys', 'system')
+  if ($null -ne $usr -or $null -ne $sys) { return Limit-Pct ([double]$usr + [double]$sys) }
+  return Limit-Pct (ConvertTo-Num (Get-Key $cpu 'cpu', 'usage', 'pused'))
+}
+
+function Get-MemPct($mem) {
+  if (-not (Test-Dict $mem)) { return $null }
+  $p = ConvertTo-Num (Get-Key $mem 'pused', 'usedPercent', 'memory_pused')
+  if ($null -ne $p) { return Limit-Pct $p }
+  $t = ConvertTo-Num (Get-Key $mem 'total'); $u = ConvertTo-Num (Get-Key $mem 'used')
+  if ($t -and $null -ne $u) { return Limit-Pct ($u / $t * 100) }
+  return $null
+}
+
+function Get-DiskMax($disk) {
+  $best = @{ pct = $null; mount = '' }
+  $entries = @()
+  if (Test-Dict $disk) { foreach ($k in $disk.Keys) { $entries += , @($k, $disk[$k]) } }
+  elseif (Test-List $disk) { foreach ($d in $disk) { $entries += , @([string](Get-Key $d 'mountPoint', 'mount', 'fileSystem'), $d) } }
+  foreach ($e in $entries) {
+    $d = $e[1]
+    if (-not (Test-Dict $d)) { continue }
+    $p = ConvertTo-Num (Get-Key $d 'usedPercent', 'pused')
+    if ($null -eq $p) {
+      $t = ConvertTo-Num (Get-Key $d 'totalSpace'); $u = ConvertTo-Num (Get-Key $d 'usedSpace')
+      if ($t -and $null -ne $u) { $p = $u / $t * 100 }
+    }
+    if ($null -ne $p -and ($null -eq $best.pct -or $p -gt $best.pct)) {
+      $m = Get-Key $d 'mountPoint'; if (-not $m) { $m = $e[0] }
+      $best = @{ pct = (Limit-Pct $p); mount = [string]$m }
+    }
+  }
+  return $best
+}
+
+function ConvertTo-Servers($Sm, $CpuJson) {
+  $cpuMap = Get-Key $CpuJson 'values'
+  $list = New-Object System.Collections.ArrayList
+  foreach ($s in (Find-ServerArray $Sm)) {
+    if (-not (Test-Dict $s)) { continue }
+    $snap = Get-Key $s 'snapshot'; if (-not $snap) { $snap = $s }
+    $name = [string](Get-Key $s 'oname', 'alias', 'host', 'ip', 'oid'); if (-not $name) { $name = '?' }
+    $act = Get-Key $s 'isActive', 'active'
+    $active = ($null -eq $act) -or ($act -eq $true) -or ([string]$act -eq 'true') -or ([string]$act -eq '1')
+    $cpu = Get-CpuPct (Get-Key $snap 'cpu')
+    if ($null -eq $cpu -and (Test-Has $cpuMap $name)) { $cpu = Limit-Pct (ConvertTo-Num $cpuMap[$name]) }
+    $dk = Get-DiskMax (Get-Key $snap 'disk')
+    [void]$list.Add(@{ name = $name; active = $active; cpu = $cpu; mem = (Get-MemPct (Get-Key $snap 'memory')); disk = $dk.pct; diskMount = $dk.mount })
+  }
+  return , $list
+}
+
+# ---------------------------------------------------------------- 판정
+$LEVEL = @{ ok = 0; warn = 1; crit = 2; down = 3 }
+function Get-Level($v, $t) {
+  if ($null -eq $v) { return 'ok' }
+  if ($v -ge [double]$t.crit) { return 'crit' }
+  if ($v -ge [double]$t.warn) { return 'warn' }
+  return 'ok'
+}
+function Set-Judge($s, $th) {
+  if (-not $s.active) { $s.level = 'down'; $s.lv = @{ cpu = 'ok'; mem = 'ok'; disk = 'ok' }; return $s }
+  $s.lv = @{ cpu = (Get-Level $s.cpu $th.cpu); mem = (Get-Level $s.mem $th.mem); disk = (Get-Level $s.disk $th.disk) }
+  $s.level = 'ok'
+  foreach ($l in $s.lv.Values) { if ($LEVEL[$l] -gt $LEVEL[$s.level]) { $s.level = $l } }
+  return $s
+}
+
+# ---------------------------------------------------------------- Teams 카드 (Adaptive Card 1.4)
+$ICON = @{
+  ok   = [char]::ConvertFromUtf32(0x1F7E2)  # 초록 원
+  warn = [char]::ConvertFromUtf32(0x1F7E1)  # 노랑 원
+  crit = [char]::ConvertFromUtf32(0x1F534)  # 빨강 원
+  down = [char]::ConvertFromUtf32(0x26AB)   # 검정 원
+}
+$WARN_SIGN = [char]::ConvertFromUtf32(0x26A0)
+$COLOR = @{ ok = 'Good'; warn = 'Warning'; crit = 'Attention'; down = 'Attention' }
+function Format-Pct($v) { if ($null -eq $v) { return '-' } return ('{0}%' -f [Math]::Round([double]$v, [MidpointRounding]::AwayFromZero)) }
+
+function New-Cell([string]$Text, [string]$Width = 'stretch', [string]$Color = 'Default', [string]$Align = 'Left', [bool]$Bold = $false) {
+  $tb = [ordered]@{ type = 'TextBlock'; text = $Text; wrap = $false; size = 'Small'; color = $Color; horizontalAlignment = $Align }
+  if ($Bold) { $tb.weight = 'Bolder' }
+  return [ordered]@{ type = 'Column'; width = $Width; verticalContentAlignment = 'Center'; items = @($tb) }
+}
+function New-Row($Cols, [string]$Spacing = 'Small', [bool]$Sep = $false) {
+  return [ordered]@{ type = 'ColumnSet'; spacing = $Spacing; separator = $Sep; columns = @($Cols) }
+}
+
+function New-Card($Cfg, $Projects, [string]$SentAt, [string]$Title) {
+  $all = @(); foreach ($p in $Projects) { $all += @($p.servers) }
+  $cnt = @{ ok = 0; warn = 0; crit = 0; down = 0 }
+  $worst = 'ok'
+  foreach ($s in $all) { $cnt[$s.level]++; if ($LEVEL[$s.level] -gt $LEVEL[$worst]) { $worst = $s.level } }
+  foreach ($p in $Projects) { if ($p.error -and $LEVEL[$worst] -lt 2) { $worst = 'crit' } }
+  $style = switch ($worst) { 'ok' { 'good' } 'warn' { 'warning' } default { 'attention' } }
+
+  $body = New-Object System.Collections.ArrayList
+  [void]$body.Add([ordered]@{ type = 'Container'; style = $style; bleed = $true; items = @(
+      [ordered]@{ type = 'TextBlock'; text = "$($ICON[$worst]) $Title"; weight = 'Bolder'; size = 'Large'; wrap = $true },
+      [ordered]@{ type = 'TextBlock'; text = $SentAt; isSubtle = $true; spacing = 'None'; size = 'Small' }
+    ) })
+  [void]$body.Add((New-Row @(
+        (New-Cell "$($ICON.ok) 정상 **$($cnt.ok)**"), (New-Cell "$($ICON.warn) 주의 **$($cnt.warn)**"),
+        (New-Cell "$($ICON.crit) 위험 **$($cnt.crit)**"), (New-Cell "$($ICON.down) 중지 **$($cnt.down)**")
+      ) 'Medium'))
+
+  foreach ($p in $Projects) {
+    if ($Projects.Count -gt 1 -or $p.error) {
+      [void]$body.Add([ordered]@{ type = 'TextBlock'; text = $p.name; weight = 'Bolder'; spacing = 'Medium'; size = 'Medium' })
+    }
+    if ($p.error) {
+      [void]$body.Add([ordered]@{ type = 'TextBlock'; text = "$WARN_SIGN 조회 실패: $($p.error)"; color = 'Attention'; wrap = $true; size = 'Small' })
+      continue
+    }
+    [void]$body.Add((New-Row @(
+          (New-Cell '' '24px'), (New-Cell '서버' 'stretch' 'Default' 'Left' $true),
+          (New-Cell 'CPU' '52px' 'Default' 'Right' $true), (New-Cell 'MEM' '52px' 'Default' 'Right' $true),
+          (New-Cell 'DISK' '52px' 'Default' 'Right' $true)
+        ) 'Medium' $true))
+    foreach ($s in $p.servers) {
+      $down = ($s.level -eq 'down')
+      $nm = if ($down) { "$($s.name) (중지)" } else { $s.name }
+      $nc = if ($down) { 'Attention' } else { 'Default' }
+      $cells = @((New-Cell $ICON[$s.level] '24px'), (New-Cell $nm 'stretch' $nc))
+      foreach ($k in 'cpu', 'mem', 'disk') {
+        $txt = if ($down) { '-' } else { Format-Pct $s[$k] }
+        $cells += , (New-Cell $txt '52px' $COLOR[$s.lv[$k]] 'Right' ($s.lv[$k] -ne 'ok'))
+      }
+      [void]$body.Add((New-Row $cells 'Small' $true))
+    }
+  }
+  $t = $Cfg.thresholds
+  [void]$body.Add([ordered]@{ type = 'TextBlock'; spacing = 'Medium'; isSubtle = $true; size = 'Small'; wrap = $true
+      text = "기준 주의/위험 · CPU $($t.cpu.warn)/$($t.cpu.crit) · MEM $($t.mem.warn)/$($t.mem.crit) · DISK $($t.disk.warn)/$($t.disk.crit) · v$VERSION" })
+
+  return [ordered]@{
+    type = 'message'
+    attachments = @([ordered]@{
+        contentType = 'application/vnd.microsoft.card.adaptive'
+        contentUrl  = $null
+        content     = [ordered]@{ '$schema' = 'http://adaptivecards.io/schemas/adaptive-card.json'; type = 'AdaptiveCard'
+          version = '1.4'; msteams = @{ width = 'Full' }; body = @($body) }
+      })
+  }
+}
+
+function Send-Teams($Cfg, $Card) {
+  [void](Invoke-Http $Cfg 'POST' $Cfg.teamsWebhookUrl $null ($JSON.Serialize($Card)))
+}
+
+# ---------------------------------------------------------------- 수집
+function Get-ProjectServers($Cfg, $Project) {
+  $sm = Get-WhaTap $Cfg $Project $Cfg.apiPaths.sm
+  $servers = ConvertTo-Servers $sm $null
+  if ($servers.Count -eq 0) { throw "$($Cfg.apiPaths.sm) 응답에서 서버를 찾지 못함 (-DryRun -Dump 로 원본 확인)" }
+  $needCpu = $false; foreach ($s in $servers) { if ($s.active -and $null -eq $s.cpu) { $needCpu = $true } }
+  if ($needCpu) {
+    try { $servers = ConvertTo-Servers $sm (Get-WhaTap $Cfg $Project $Cfg.apiPaths.cpu) }
+    catch { Write-Log 'WARN' "$($Project.name) infra_cpu 보조 조회 실패: $_" }
+  }
+  if ($Cfg.servers.Count -gt 0) {
+    $names = @($servers | ForEach-Object { $_.name })
+    $kept = New-Object System.Collections.ArrayList
+    foreach ($s in $servers) { if ($Cfg.servers -contains $s.name) { [void]$kept.Add($s) } }
+    # 설정에는 있는데 응답에 없는 서버 = 에이전트 끊김으로 보고
+    foreach ($n in $Cfg.servers) { if ($names -notcontains $n) { [void]$kept.Add(@{ name = $n; active = $false; cpu = $null; mem = $null; disk = $null }) } }
+    $servers = $kept
+  }
+  $judged = @($servers | ForEach-Object { Set-Judge $_ $Cfg.thresholds })
+  $sorted = @($judged | Sort-Object @{ Expression = { $LEVEL[$_.level] }; Descending = $true }, @{ Expression = { $_.name }; Descending = $false })
+  return , $sorted
+}
+
+# ---------------------------------------------------------------- 메인
+$cfg = Read-Config
+$mode = if ($Check) { 'check' } elseif ($TestTeams) { 'test-teams' } elseif ($DryRun) { 'dry-run' } else { 'send' }
+Write-Log 'INFO' "v$VERSION 시작 ($mode) console=$($cfg.apiBase) config=$Config"
+$sentAt = "$(Get-Stamp) (KST)"
+
+if ($TestTeams) {
+  $test = Set-Judge @{ name = 'test-server'; active = $true; cpu = 12; mem = 34; disk = 56 } $cfg.thresholds
+  $card = New-Card $cfg @(@{ name = '테스트'; servers = @($test) }) $sentAt "$($cfg.title) · 테스트"
+  if ($DryRun) { Write-Output $JSON.Serialize($card); exit 0 }
+  try { Send-Teams $cfg $card } catch { Stop-WithError "Teams 전송 실패: $_" }
+  Write-Log 'INFO' 'Teams 테스트 카드 전송 완료'
+  exit 0
+}
+
+$projects = New-Object System.Collections.ArrayList
+foreach ($p in $cfg.projects) {
+  $name = [string](Get-Key $p 'name'); if (-not $name) { $name = [string]$p.pcode }
+  $proj = @{ name = $name; pcode = $p.pcode; token = $p.token }
+  try {
+    $sv = Get-ProjectServers $cfg $proj
+    [void]$projects.Add(@{ name = $name; servers = $sv; error = $null })
+    $sum = ($sv | ForEach-Object { "$($_.name)=$($_.level)[$(Format-Pct $_.cpu)/$(Format-Pct $_.mem)/$(Format-Pct $_.disk)]" }) -join ' '
+    Write-Log 'INFO' "${name}(pcode $($p.pcode), token $(Hide-Secret $p.token)): 서버 $($sv.Count)대 $sum"
+  } catch {
+    [void]$projects.Add(@{ name = $name; servers = @(); error = "$_" })
+    Write-Log 'ERROR' "$name 조회 실패: $_"
+  }
+}
+
+$errs = @($projects | Where-Object { $_.error })
+if ($Check) {
+  if ($errs.Count -gt 0) { Stop-WithError ('점검 실패: ' + (($errs | ForEach-Object { "$($_.name) -> $($_.error)" }) -join ' / ')) }
+  $n = 0; foreach ($p in $projects) { $n += @($p.servers).Count }
+  Write-Log 'INFO' "점검 통과: 콘솔 접속 OK, 서버 ${n}대 확인 (Teams 전송 안 함)"
+  exit 0
+}
+
+$all = @(); foreach ($p in $projects) { $all += @($p.servers) }
+$hasIssue = ($errs.Count -gt 0) -or (@($all | Where-Object { $_.level -ne 'ok' }).Count -gt 0)
+if ($cfg.sendMode -eq 'issues' -and -not $hasIssue) { Write-Log 'INFO' '이상 없음 -> sendMode=issues 이므로 전송 생략'; exit 0 }
+
+$card = New-Card $cfg $projects $sentAt $cfg.title
+if ($DryRun) { Write-Output $JSON.Serialize($card); Write-Log 'INFO' 'dry-run: 전송 안 함'; exit 0 }
+try { Send-Teams $cfg $card } catch { Stop-WithError "Teams 전송 실패: $_" }
+$okN = @($all | Where-Object { $_.level -eq 'ok' }).Count
+Write-Log 'INFO' "Teams 전송 완료 (정상 $okN/$($all.Count))"
+if ($errs.Count -eq $projects.Count) { exit 2 }
+exit 0

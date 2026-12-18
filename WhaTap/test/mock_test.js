@@ -1,4 +1,5 @@
-// 가짜 와탭 API + 가짜 Teams 웹훅으로 스크립트 전체 흐름을 시험한다.
+// [개발용] 가짜 와탭 콘솔 + 가짜 Teams 웹훅으로 PowerShell 스크립트 전체 흐름을 시험한다.
+// 업무용 VDI에서는 필요 없음 (Node.js가 있는 개발 PC에서만 실행)
 // 실행: node test/mock_test.js
 'use strict';
 const http = require('http');
@@ -7,7 +8,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
-const SCRIPT = fs.readdirSync(ROOT).filter((f) => /^WhaTap_TeamsReport_v.*\.js$/.test(f)).sort().pop();
+const SCRIPT = fs.readdirSync(ROOT).filter((f) => /^WhaTap_TeamsReport_v.*\.ps1$/.test(f)).sort().pop();
 const OUT = path.join(__dirname, '_out');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -40,7 +41,7 @@ srv.listen(0, '127.0.0.1', async () => {
   fs.writeFileSync(cfgPath, JSON.stringify({ apiBase: base, projects: [{ name: '웹키퍼', pcode: 999, token: 'TESTTOKEN' }],
     teamsWebhookUrl: base + '/teams', servers: [], retries: 0 }));
   const run = (...a) => new Promise((ok, ng) => {
-    require('child_process').execFile(process.execPath, [path.join(ROOT, SCRIPT), '--config', cfgPath, ...a],
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, SCRIPT), '-Config', cfgPath, ...a],
       { cwd: OUT }, (e, so, se) => (e ? ng(Object.assign(e, { so, se })) : ok(so)));
   });
   const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
@@ -71,7 +72,7 @@ srv.listen(0, '127.0.0.1', async () => {
     await run(); assert(JSON.stringify(received[0]).includes('wk-99 (중지)'), '빠진 서버를 중지로 보고');
 
     // dry-run 은 전송 안 함
-    received = []; const so = await run('--dry-run');
+    received = []; const so = await run('-DryRun');
     assert(received.length === 0 && so.includes('AdaptiveCard'), 'dry-run 미전송·카드 출력');
 
     // API 실패 → 카드에 실패 표시 후 종료코드 2
@@ -81,12 +82,12 @@ srv.listen(0, '127.0.0.1', async () => {
 
     // --check: 콘솔 접속만 확인, Teams 전송 없음
     c2.apiBase = base; fs.writeFileSync(cfgPath, JSON.stringify(c2)); received = [];
-    const ck = await run('--check');
+    const ck = await run('-Check');
     assert(received.length === 0 && ck.includes('점검 통과'), '--check: 접속 확인·미전송');
 
     // apiPaths 변경 반영
     c2.apiPaths = { sm: '/custom/sm' }; fs.writeFileSync(cfgPath, JSON.stringify(c2));
-    assert((await run('--check')).includes('점검 통과'), 'apiPaths 사용자 경로 반영');
+    assert((await run('-Check')).includes('점검 통과'), 'apiPaths 사용자 경로 반영');
 
     // 예시 설정 그대로 → <<직접입력>> 3개를 짚고 멈춤
     const saved = fs.readFileSync(cfgPath);
@@ -101,7 +102,7 @@ srv.listen(0, '127.0.0.1', async () => {
 
     // apiBase 누락 → 중단
     delete c2.apiBase; fs.writeFileSync(cfgPath, JSON.stringify(c2));
-    try { await run('--check'); assert(false, 'apiBase 누락 시 중단'); }
+    try { await run('-Check'); assert(false, 'apiBase 누락 시 중단'); }
     catch (e) { assert(e.code === 1 && (e.se + e.so).includes('apiBase'), 'apiBase 누락 시 중단'); }
 
     // 로그에 토큰 원문 없음
