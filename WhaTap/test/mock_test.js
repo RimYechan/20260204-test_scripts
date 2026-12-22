@@ -53,14 +53,43 @@ srv.listen(0, '127.0.0.1', async () => {
     fs.writeFileSync(path.join(OUT, 'card.json'), JSON.stringify(received[0], null, 2));
     const txt = JSON.stringify(card);
     assert(card.type === 'AdaptiveCard' && received[0].type === 'message', 'Adaptive Card 형식');
-    assert(txt.includes('정상 **2**') && txt.includes('주의 **1**') && txt.includes('위험 **2**') && txt.includes('중지 **1**'), '집계 2/1/2/1');
+    const cnt = card.body[1].columns.map((c) => c.items[1].text + c.items[0].text).join();
+    assert(cnt === '정상2,주의1,위험2,중지1', '집계 2/1/2/1');
+    const names = (c) => c.body.filter((b) => b.type === 'Container' && b.separator).map((b) => b.items[0].columns[0].items[0].text);
+    const issues = (c) => c.body.filter((b) => b.type === 'RichTextBlock').map((b) => b.inlines.map((i) => i.text).join(''));
     assert(txt.includes('"95%"'), 'wk-03 CPU 100-idle=95%');
     assert(txt.includes('"75%"'), 'wk-02 CPU usr+sys=75%');
     assert(txt.includes('"33%"'), 'wk-06 CPU infra_cpu 보조값');
     assert(txt.includes('"93%"'), 'wk-04 디스크 최댓값');
-    assert(txt.includes('wk-05 (중지)'), '중지 서버 표시');
-    const order = ['wk-05', 'wk-03', 'wk-04', 'wk-02'].map((n) => txt.indexOf(n));
-    assert(order.every((v, i) => i === 0 || v > order[i - 1]), '심각한 순서 정렬');
+    assert(issues(card).join('|') === '중지  wk-05  응답 없음|위험  wk-03  CPU 95%|위험  wk-04  MEM 85% · DISK 93%|주의  wk-02  CPU 75%', '문제 서버 요약: 심각한 순');
+    assert(names(card).join() === 'wk-01,wk-02,wk-03,wk-04,wk-05,wk-06', 'servers 비움: 이름순');
+    assert(!/[\u{1F000}-\u{1FFFF}\u2600-\u27BF]/u.test(txt), '이모지 없음');
+    const imgs = txt.match(/data:image\/png;base64,[^"]+/g) || [];
+    assert(imgs.length === 15 && imgs.every((u) => Buffer.from(u.split(',')[1], 'base64').toString('latin1', 1, 4) === 'PNG'), '막대 그림 15개 (중지 제외 5대 x 3)');
+    assert(Buffer.byteLength(JSON.stringify(received[0])) < 28000, '카드 크기 28KB 미만: ' + Buffer.byteLength(JSON.stringify(received[0])));
+    assert(/^\d{4}-\d\d-\d\d \([일월화수목금토]\) \d\d:\d\d$/.test(card.body[0].items[1].text), '날짜(요일) 시각');
+
+    // 긴 이름 전체 표시 + 지정한 순서
+    const keep = SM.values.servers, full = ['A', 'B', 'C', 'Log-1', 'Log-2', 'Log-3'].map((x) => 'TEST_Long-Server-Name-' + x);
+    const want = [full[2], full[0], full[1], full[5], full[3], full[4]];
+    SM.values.servers = keep.map((x, i) => ({ ...x, oname: full[i] }));
+    const c0 = JSON.parse(fs.readFileSync(cfgPath)); fs.writeFileSync(cfgPath, JSON.stringify({ ...c0, servers: want.map((n, i) => (i === 1 ? n + ' ' : n)) })); received = [];
+    await run(); const cf = received[0].attachments[0].content;
+    assert(names(cf).join() === want.join(), '설정에 적은 순서 · 이름 전체');
+    assert(cf.body.filter((b) => b.separator && b.items).every((b) => b.items[0].columns[0].items[0].wrap === true), '긴 이름은 줄바꿈(자르지 않음)');
+    fs.writeFileSync(path.join(OUT, 'card_full.json'), JSON.stringify(cf));
+
+    // bar 설정
+    for (const [bar, re] of [['text', /\u2588/], ['none', /^(?!.*(\u2588|data:image))/]]) {
+      fs.writeFileSync(cfgPath, JSON.stringify({ ...c0, bar })); received = []; await run();
+      const x = JSON.stringify(received[0]); assert(re.test(x) && !x.includes('data:image'), 'bar=' + bar);
+    }
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...c0, bar: 'zzz' }));
+    try { await run('-Check'); assert(false, 'bar 잘못된 값'); } catch (e) { assert(e.code === 1 && (e.so + e.se).includes('bar'), 'bar 잘못된 값 안내'); }
+    fs.writeFileSync(cfgPath, JSON.stringify(c0)); received = [];
+    await run('-TestTeams'); assert(received.length === 1 && names(received[0].attachments[0].content).length === 4, '-TestTeams 견본 4대');
+    fs.writeFileSync(path.join(OUT, 'card_test.json'), JSON.stringify(received[0].attachments[0].content));
+    SM.values.servers = keep;
 
     // sendMode=issues + 모두 정상 → 전송 안 함
     SM.values.servers = [SM.values.servers[0]]; received = [];
@@ -69,7 +98,7 @@ srv.listen(0, '127.0.0.1', async () => {
 
     // servers 지정 + 응답에 없는 서버 → 중지로 보고
     c2.sendMode = 'always'; c2.servers = ['wk-01', 'wk-99']; fs.writeFileSync(cfgPath, JSON.stringify(c2));
-    await run(); assert(JSON.stringify(received[0]).includes('wk-99 (중지)'), '빠진 서버를 중지로 보고');
+    await run(); assert(JSON.stringify(received[0]).includes('중지  "')&& JSON.stringify(received[0]).includes('wk-99'), '빠진 서버를 중지로 보고');
 
     // dry-run 은 전송 안 함
     received = []; const so = await run('-DryRun');

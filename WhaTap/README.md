@@ -1,6 +1,6 @@
-# WhaTap → Teams 서버 리소스 현황 보고 (v1.2.2, PowerShell)
+# WhaTap → Teams 서버 리소스 현황 보고 (v1.3.0, PowerShell)
 
-사내 와탭 콘솔에서 리눅스 서버 6대의 CPU / 메모리 / 디스크 사용률을 가져와, 정해진 시간마다 Teams 채널에 표로 올린다.
+사내 와탭 콘솔에서 리눅스 서버 6대의 CPU / 메모리 / 디스크 사용률을 가져와, 정해진 시간마다 Teams 채널에 카드로 올린다.
 **업무용 클라우드 VDI**에서 실행한다. 설치할 프로그램은 없다 (Windows PowerShell 5.1 기본 내장).
 
 ## 구조
@@ -34,7 +34,7 @@
 
 | 파일 | 넣는 곳 | 하는 일 |
 |---|---|---|
-| `WhaTap_TeamsReport_v1.2.2.ps1` | `C:\WhaTapReport\` | 본체 |
+| `WhaTap_TeamsReport_v1.3.0.ps1` | `C:\WhaTapReport\` | 본체 |
 | `run_report.cmd` | `C:\WhaTapReport\` | 실행기 (스케줄러용) |
 | `whatap_config.example.json` | `C:\WhaTapReport\` | 설정 견본 |
 
@@ -50,7 +50,7 @@
 넣은 뒤 모습:
 ```
 C:\WhaTapReport\
- ├─ WhaTap_TeamsReport_v1.2.2.ps1
+ ├─ WhaTap_TeamsReport_v1.3.0.ps1
  ├─ run_report.cmd
  ├─ whatap_config.example.json
  └─ whatap_config.json        ← 3단계에서 만든다
@@ -77,14 +77,15 @@ C:\WhaTapReport\
 | `token` | `"<<직접입력: 와탭 프로젝트 API 토큰>>"` | `"ABCD1234..."` |
 | `teamsWebhookUrl` | `"<<직접입력: Teams 워크플로 웹훅 URL>>"` | `"https://....logic.azure.com/..."` |
 
-확인할 값 (`thresholds`, `sendMode` 는 견본에 없음. 바꿀 때만 줄을 추가):
+확인할 값 (`thresholds`, `sendMode`, `bar` 는 견본에 없음. 바꿀 때만 줄을 추가):
 
 | 항목 | 기본값 | 바꿀 때 |
 |---|---|---|
 | `pcode` | `4` | 2단계에서 본 숫자가 다르면 |
-| `servers` | `[]` = 전부 | 6대만 고정: `["서버이름1", "서버이름2"]` (콘솔에 보이는 이름 그대로) |
+| `servers` | `[]` = 전부 (이름순) | 서버 고정 + **표시 순서**: `["서버이름1", "서버이름2"]` (콘솔에 보이는 이름 그대로, 적은 순서대로 표시) |
 | `thresholds` | CPU 70/90 · MEM 80/90 · DISK 80/90 | 주의/위험 기준 % |
 | `sendMode` | `"always"` | `"issues"` = 이상 있을 때만 보냄 |
+| `bar` | `"image"` | 막대가 안 보이거나 깨지면 `"text"` (글자 막대), 빼려면 `"none"` |
 
 4. 저장: **파일 → 저장** (인코딩은 UTF-8 권장, ANSI도 읽힘)
 5. 이 파일에는 토큰과 URL이 들어 있다. 메일·메신저·GitHub에 올리지 않는다.
@@ -108,7 +109,7 @@ C:\WhaTapReport\
 | 순서 | 명령 | 통과 기준 | 안 되면 |
 |---|---|---|---|
 | ① | `run_report.cmd -Check` | `점검 통과: 콘솔 접속 OK, 서버 6대 확인` | 6. 문제 해결 |
-| ② | `run_report.cmd -TestTeams` | Teams 채널에 **테스트 카드** 도착 | URL 확인 / VDI에서 웹훅 주소 차단 여부 |
+| ② | `run_report.cmd -TestTeams` | Teams 채널에 **테스트 카드** 도착 (정상·주의·위험·중지 견본 4대, 막대 표시 확인) | URL 확인 / VDI에서 웹훅 주소 차단 여부 |
 | ③ | `run_report.cmd -DryRun -Dump` | 서버별 수치가 `-` 가 아님 | `dump\` 원본 확인 (아래) |
 | ④ | `run_report.cmd` | Teams에 **실제 현황 카드** 도착 | — |
 
@@ -152,6 +153,7 @@ schtasks /Delete /TN "WhaTap Teams Report" /F
 | `Teams 전송 실패` | 웹훅 URL 틀림 / VDI에서 차단 | URL 재확인, 사내 보안 담당에 허용 요청 |
 | `스크립트를 실행할 수 없으므로` | 그룹 정책이 실행 정책 강제 | `run_report.cmd` 로 실행했는지 확인 → 그래도 안 되면 IT 담당 문의 |
 | `Unexpected token` / `Missing closing` 등 빨간 구문 오류 다수 | `.ps1` 을 직접 실행했거나 v1.2.0 실행기 사용 | 최신 `run_report.cmd` 로 실행 |
+| 카드에 막대 그림이 안 보임 | Teams가 카드 안 그림을 막음 | 설정에 `"bar": "text"` 추가 |
 | 카드 한글 깨짐 | 설정 파일 인코딩 문제 | 메모장에서 UTF-8로 다시 저장 |
 
 종료 코드: `0` 성공 / `1` 설정·전송·점검 오류 / `2` 모든 프로젝트 조회 실패

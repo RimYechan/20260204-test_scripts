@@ -1,7 +1,7 @@
 ﻿<#
   WhaTap -> Microsoft Teams 서버 리소스 현황 보고
   ------------------------------------------------------------
-  버전   : 1.2.2  (2026-12-18)
+  버전   : 1.3.0  (2026-12-22)
   대상   : 사내 설치형 와탭 콘솔 (http://<콘솔 IP>:8080) - 리눅스 서버 에이전트 수치
   실행 PC: 업무용 클라우드 VDI (Windows PowerShell 5.1, 설치할 것 없음)
 
@@ -10,7 +10,7 @@
            그래서 복사·붙여넣기로 옮겨 BOM이 빠지거나 ANSI로 저장돼도 구문 오류가 나지 않는다.
   옵션   :
     -Check       설정 검사 + 콘솔 접속 확인만 (Teams 전송 안 함)
-    -TestTeams   와탭 조회 없이 Teams 테스트 카드만 전송
+    -TestTeams   와탭 조회 없이 Teams 테스트 카드만 전송 (정상·주의·위험·중지 견본)
     -DryRun      Teams로 보내지 않고 카드 JSON만 출력
     -Dump        와탭 API 원본 응답을 dump\ 폴더에 저장 (필드 확인용)
     -Config 경로 설정 파일 지정 (기본: 같은 폴더 whatap_config.json)
@@ -38,7 +38,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$VERSION = '1.2.2'
+$VERSION = '1.3.0'
 if ($ScriptDir) { $DIR = $ScriptDir.TrimEnd('\') }
 elseif ($PSScriptRoot) { $DIR = $PSScriptRoot }
 else { $DIR = (Get-Location).Path }
@@ -119,7 +119,7 @@ function Repair-Json([string]$t) {
   $t = $t -replace '[\u201C\u201D\u201E\u201F\uFF02]', $q
   $t = $t -replace '[\u200B-\u200D\u2060\uFEFF]', '' -replace '[\u00A0\u3000]', ' '
   $t = [regex]::Replace($t, '(?m)^[ \t]*"_[^\r\n]*', '')
-  $known = 'apiBase', 'projects', 'name', 'pcode', 'token', 'teamsWebhookUrl', 'title', 'sendMode', 'servers', 'thresholds', 'cpu', 'mem', 'disk', 'warn', 'crit', 'apiPaths', 'sm', 'timezone', 'timeoutMs', 'timeoutSec', 'retries'
+  $known = 'apiBase', 'projects', 'name', 'pcode', 'token', 'teamsWebhookUrl', 'title', 'sendMode', 'servers', 'thresholds', 'cpu', 'mem', 'disk', 'warn', 'crit', 'apiPaths', 'sm', 'timezone', 'timeoutMs', 'timeoutSec', 'retries', 'bar'
   $rx = New-Object regex '\G(?:(?<ws>\s+)|(?<str>"(?:[^"\\\r\n]|\\["\\/bfnrtu])*")|(?<p>[{}\[\]:,])|(?<bare>[^\s{}\[\]:,"]+))'
   $out = New-Object Text.StringBuilder
   $stack = New-Object System.Collections.Stack
@@ -203,7 +203,7 @@ function Read-Config {
 
   $cfg = @{
     apiBase = ''; projects = @(); teamsWebhookUrl = ''; title = '서버 리소스 현황'
-    sendMode = 'always'; servers = @(); timeoutSec = 15; retries = 2
+    sendMode = 'always'; servers = @(); timeoutSec = 15; retries = 2; bar = 'image'
     apiPaths = @{ sm = '/open/json/sm'; cpu = '/open/json/infra_cpu' }
     thresholds = @{
       cpu  = @{ warn = 70; crit = 90 }
@@ -225,7 +225,9 @@ function Read-Config {
   # 주소창에서 통째로 복사한 http://IP:8080/v2/... 도 허용
   $cfg.apiBase = ([string]$cfg.apiBase).Trim() -replace '^(https?://[^/]+)/v2(/.*)?$', '$1'
   $script:SECRETS = @($cfg.teamsWebhookUrl) + @($cfg.projects | ForEach-Object { Get-Key $_ 'token' })
-  $cfg.servers = @($cfg.servers | ForEach-Object { [string]$_ })
+  $cfg.servers = @($cfg.servers | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+  $cfg.bar = ([string]$cfg.bar).Trim().ToLower()
+  if ('image', 'text', 'none' -notcontains $cfg.bar) { Stop-WithError '설정 bar는 image, text, none 중 하나여야 합니다.' }
   if (-not $TestTeams -and $cfg.projects.Count -eq 0) { Stop-WithError '설정에 projects(pcode, token)가 없습니다.' }
   if (-not $DryRun -and -not $Check -and -not $cfg.teamsWebhookUrl) { Stop-WithError '설정에 teamsWebhookUrl이 없습니다.' }
   if (-not $TestTeams) {
@@ -369,23 +371,85 @@ function Set-Judge($s, $th) {
 }
 
 # ---------------------------------------------------------------- Teams 카드 (Adaptive Card 1.4)
-$ICON = @{
-  ok   = [char]::ConvertFromUtf32(0x1F7E2)  # 초록 원
-  warn = [char]::ConvertFromUtf32(0x1F7E1)  # 노랑 원
-  crit = [char]::ConvertFromUtf32(0x1F534)  # 빨강 원
-  down = [char]::ConvertFromUtf32(0x26AB)   # 검정 원
-}
-$WARN_SIGN = [char]::ConvertFromUtf32(0x26A0)
+# 이모지는 쓰지 않는다 (구형 Windows 글꼴에서 빈 네모로 나옴). 상태는 글자 + 색으로 표시.
+$LABEL = @{ ok = '정상'; warn = '주의'; crit = '위험'; down = '중지' }
 $COLOR = @{ ok = 'Good'; warn = 'Warning'; crit = 'Attention'; down = 'Attention' }
+$STYLE = @{ ok = 'good'; warn = 'warning'; crit = 'attention'; down = 'attention' }
+$METRICS = 'cpu', 'mem', 'disk'
+$BAR_RGB = @{ ok = @(91, 158, 95); warn = @(217, 138, 0); crit = @(196, 49, 75) }
+$script:BAR_CACHE = @{}
 function Format-Pct($v) { if ($null -eq $v) { return '-' } return ('{0}%' -f [Math]::Round([double]$v, [MidpointRounding]::AwayFromZero)) }
 
-function New-Cell([string]$Text, [string]$Width = 'stretch', [string]$Color = 'Default', [string]$Align = 'Left', [bool]$Bold = $false) {
-  $tb = [ordered]@{ type = 'TextBlock'; text = $Text; wrap = $false; size = 'Small'; color = $Color; horizontalAlignment = $Align }
-  if ($Bold) { $tb.weight = 'Bolder' }
-  return [ordered]@{ type = 'Column'; width = $Width; verticalContentAlignment = 'Center'; items = @($tb) }
+function New-Text([string]$Text, [hashtable]$Opt = @{}) {
+  $tb = [ordered]@{ type = 'TextBlock'; text = $Text; wrap = $true }
+  foreach ($k in $Opt.Keys) { $tb[$k] = $Opt[$k] }
+  return $tb
 }
-function New-Row($Cols, [string]$Spacing = 'Small', [bool]$Sep = $false) {
-  return [ordered]@{ type = 'ColumnSet'; spacing = $Spacing; separator = $Sep; columns = @($Cols) }
+function New-Col($Items, [string]$Width = 'stretch') {
+  return [ordered]@{ type = 'Column'; width = $Width; items = @($Items) }
+}
+# 막대 그림 (PNG를 카드 안에 직접 넣음. 외부 주소를 쓰지 않는다)
+function Get-BarImage([int]$Pct, [string]$Level) {
+  $key = "$Level$Pct"
+  if ($script:BAR_CACHE.ContainsKey($key)) { return $script:BAR_CACHE[$key] }
+  Add-Type -AssemblyName System.Drawing
+  $w = 200; $h = 6
+  $bmp = New-Object System.Drawing.Bitmap $w, $h, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $ms = New-Object System.IO.MemoryStream
+  try {
+    $g.Clear([System.Drawing.Color]::FromArgb(222, 222, 222))
+    $c = $BAR_RGB[$Level]
+    $br = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb($c[0], $c[1], $c[2]))
+    $g.FillRectangle($br, 0, 0, [int]($w * $Pct / 100), $h)
+    $br.Dispose()
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $uri = 'data:image/png;base64,' + [Convert]::ToBase64String($ms.ToArray())
+  } finally { $g.Dispose(); $bmp.Dispose(); $ms.Dispose() }
+  $script:BAR_CACHE[$key] = $uri
+  return $uri
+}
+# 수치 한 칸: 이름 · % · 막대
+function New-Metric([string]$Name, $Value, [string]$Level, [string]$Bar) {
+  $txt = Format-Pct $Value
+  $vo = @{ size = 'Small'; weight = 'Bolder'; horizontalAlignment = 'Right'; wrap = $false }
+  if ($Level -ne 'ok') { $vo.color = $COLOR[$Level] }
+  $items = @([ordered]@{ type = 'ColumnSet'; columns = @(
+        (New-Col (New-Text $Name @{ size = 'Small'; isSubtle = $true; wrap = $false })),
+        (New-Col (New-Text $txt $vo) 'auto')) })
+  if ($null -ne $Value) {
+    $p = [int][Math]::Round([double](Limit-Pct $Value), [MidpointRounding]::AwayFromZero)
+    if ($Bar -eq 'image') {
+      $items += [ordered]@{ type = 'Image'; url = (Get-BarImage $p $Level); size = 'Stretch'; altText = "$Name $txt"; spacing = 'Small' }
+    } elseif ($Bar -eq 'text') {
+      $n = [int][Math]::Round($p / 12.5, [MidpointRounding]::AwayFromZero)
+      if ($p -gt 0 -and $n -eq 0) { $n = 1 }
+      $items += New-Text (([string][char]0x2588 * $n) + ([string][char]0x2591 * (8 - $n))) @{ size = 'Small'; color = $COLOR[$Level]; spacing = 'None'; wrap = $false }
+    }
+  }
+  return New-Col $items
+}
+# 서버 한 대: 이름(전체) · 상태 / 수치 3칸
+function New-ServerBlock($s, [string]$Bar) {
+  $items = @([ordered]@{ type = 'ColumnSet'; columns = @(
+        (New-Col (New-Text $s.name @{ weight = 'Bolder' })),
+        (New-Col (New-Text $LABEL[$s.level] @{ weight = 'Bolder'; color = $COLOR[$s.level]; wrap = $false }) 'auto')) })
+  if ($s.level -ne 'down') {
+    $cols = @(); foreach ($k in $METRICS) { $cols += New-Metric $k.ToUpper() $s[$k] $s.lv[$k] $Bar }
+    $items += [ordered]@{ type = 'ColumnSet'; spacing = 'Small'; columns = $cols }
+  }
+  $c = [ordered]@{ type = 'Container'; separator = $true; spacing = 'Medium'; items = $items }
+  if ($s.level -ne 'ok') { $c.style = $STYLE[$s.level]; $c.bleed = $true }
+  return $c
+}
+# 문제 서버 요약 한 줄
+function New-Issue($s) {
+  if ($s.level -eq 'down') { $why = '응답 없음' }
+  else { $why = (@($METRICS | Where-Object { $s.lv[$_] -ne 'ok' } | ForEach-Object { "$($_.ToUpper()) $(Format-Pct $s[$_])" }) -join ' · ') }
+  return [ordered]@{ type = 'RichTextBlock'; spacing = 'Small'; inlines = @(
+      [ordered]@{ type = 'TextRun'; text = "$($LABEL[$s.level])  "; weight = 'Bolder'; color = $COLOR[$s.level] },
+      [ordered]@{ type = 'TextRun'; text = "$($s.name)  "; weight = 'Bolder' },
+      [ordered]@{ type = 'TextRun'; text = $why }) }
 }
 
 function New-Card($Cfg, $Projects, [string]$SentAt, [string]$Title) {
@@ -394,46 +458,32 @@ function New-Card($Cfg, $Projects, [string]$SentAt, [string]$Title) {
   $worst = 'ok'
   foreach ($s in $all) { $cnt[$s.level]++; if ($LEVEL[$s.level] -gt $LEVEL[$worst]) { $worst = $s.level } }
   foreach ($p in $Projects) { if ($p.error -and $LEVEL[$worst] -lt 2) { $worst = 'crit' } }
-  $style = switch ($worst) { 'ok' { 'good' } 'warn' { 'warning' } default { 'attention' } }
 
   $body = New-Object System.Collections.ArrayList
-  [void]$body.Add([ordered]@{ type = 'Container'; style = $style; bleed = $true; items = @(
-      [ordered]@{ type = 'TextBlock'; text = "$($ICON[$worst]) $Title"; weight = 'Bolder'; size = 'Large'; wrap = $true },
-      [ordered]@{ type = 'TextBlock'; text = $SentAt; isSubtle = $true; spacing = 'None'; size = 'Small' }
-    ) })
-  [void]$body.Add((New-Row @(
-        (New-Cell "$($ICON.ok) 정상 **$($cnt.ok)**"), (New-Cell "$($ICON.warn) 주의 **$($cnt.warn)**"),
-        (New-Cell "$($ICON.crit) 위험 **$($cnt.crit)**"), (New-Cell "$($ICON.down) 중지 **$($cnt.down)**")
-      ) 'Medium'))
+  [void]$body.Add([ordered]@{ type = 'Container'; style = $STYLE[$worst]; bleed = $true; items = @(
+      (New-Text $Title @{ weight = 'Bolder'; size = 'Large' }),
+      (New-Text $SentAt @{ isSubtle = $true; spacing = 'None'; size = 'Small' })) })
+
+  $cols = @()
+  foreach ($l in 'ok', 'warn', 'crit', 'down') {
+    $no = @{ size = 'ExtraLarge'; weight = 'Bolder'; horizontalAlignment = 'Center' }
+    if ($cnt[$l] -gt 0) { $no.color = $COLOR[$l] } else { $no.isSubtle = $true }
+    $cols += New-Col @((New-Text ([string]$cnt[$l]) $no), (New-Text $LABEL[$l] @{ size = 'Small'; isSubtle = $true; spacing = 'None'; horizontalAlignment = 'Center' }))
+  }
+  [void]$body.Add([ordered]@{ type = 'ColumnSet'; spacing = 'Medium'; columns = $cols })
+
+  # 목록은 지정한 순서 그대로, 문제 서버는 위에 심각한 순으로 요약
+  foreach ($l in 'down', 'crit', 'warn') {
+    foreach ($s in $all) { if ($s.level -eq $l) { [void]$body.Add((New-Issue $s)) } }
+  }
 
   foreach ($p in $Projects) {
-    if ($Projects.Count -gt 1 -or $p.error) {
-      [void]$body.Add([ordered]@{ type = 'TextBlock'; text = $p.name; weight = 'Bolder'; spacing = 'Medium'; size = 'Medium' })
-    }
-    if ($p.error) {
-      [void]$body.Add([ordered]@{ type = 'TextBlock'; text = "$WARN_SIGN 조회 실패: $($p.error)"; color = 'Attention'; wrap = $true; size = 'Small' })
-      continue
-    }
-    [void]$body.Add((New-Row @(
-          (New-Cell '' '24px'), (New-Cell '서버' 'stretch' 'Default' 'Left' $true),
-          (New-Cell 'CPU' '52px' 'Default' 'Right' $true), (New-Cell 'MEM' '52px' 'Default' 'Right' $true),
-          (New-Cell 'DISK' '52px' 'Default' 'Right' $true)
-        ) 'Medium' $true))
-    foreach ($s in $p.servers) {
-      $down = ($s.level -eq 'down')
-      $nm = if ($down) { "$($s.name) (중지)" } else { $s.name }
-      $nc = if ($down) { 'Attention' } else { 'Default' }
-      $cells = @((New-Cell $ICON[$s.level] '24px'), (New-Cell $nm 'stretch' $nc))
-      foreach ($k in 'cpu', 'mem', 'disk') {
-        $txt = if ($down) { '-' } else { Format-Pct $s[$k] }
-        $cells += , (New-Cell $txt '52px' $COLOR[$s.lv[$k]] 'Right' ($s.lv[$k] -ne 'ok'))
-      }
-      [void]$body.Add((New-Row $cells 'Small' $true))
-    }
+    if ($Projects.Count -gt 1 -or $p.error) { [void]$body.Add((New-Text $p.name @{ weight = 'Bolder'; spacing = 'Medium'; size = 'Medium' })) }
+    if ($p.error) { [void]$body.Add((New-Text "조회 실패: $($p.error)" @{ color = 'Attention'; size = 'Small' })); continue }
+    foreach ($s in $p.servers) { [void]$body.Add((New-ServerBlock $s $Cfg.bar)) }
   }
   $t = $Cfg.thresholds
-  [void]$body.Add([ordered]@{ type = 'TextBlock'; spacing = 'Medium'; isSubtle = $true; size = 'Small'; wrap = $true
-      text = "기준 주의/위험 · CPU $($t.cpu.warn)/$($t.cpu.crit) · MEM $($t.mem.warn)/$($t.mem.crit) · DISK $($t.disk.warn)/$($t.disk.crit) · v$VERSION" })
+  [void]$body.Add((New-Text "기준 주의/위험 · CPU $($t.cpu.warn)/$($t.cpu.crit) · MEM $($t.mem.warn)/$($t.mem.crit) · DISK $($t.disk.warn)/$($t.disk.crit)" @{ spacing = 'Medium'; separator = $true; isSubtle = $true; size = 'Small' }))
 
   return [ordered]@{
     type = 'message'
@@ -461,26 +511,39 @@ function Get-ProjectServers($Cfg, $Project) {
     catch { Write-Log 'WARN' "$($Project.name) infra_cpu 보조 조회 실패: $_" }
   }
   if ($Cfg.servers.Count -gt 0) {
-    $names = @($servers | ForEach-Object { $_.name })
+    # 설정 servers 에 적은 순서 그대로
     $kept = New-Object System.Collections.ArrayList
-    foreach ($s in $servers) { if ($Cfg.servers -contains $s.name) { [void]$kept.Add($s) } }
-    # 설정에는 있는데 응답에 없는 서버 = 에이전트 끊김으로 보고
-    foreach ($n in $Cfg.servers) { if ($names -notcontains $n) { [void]$kept.Add(@{ name = $n; active = $false; cpu = $null; mem = $null; disk = $null }) } }
+    $seen = @{}
+    foreach ($n in $Cfg.servers) {
+      if ($seen.ContainsKey($n)) { continue }
+      $seen[$n] = $true
+      $hit = @($servers | Where-Object { ([string]$_.name).Trim() -eq $n })
+      if ($hit.Count -gt 0) { foreach ($s in $hit) { [void]$kept.Add($s) } }
+      # 설정에는 있는데 응답에 없는 서버 = 에이전트 끊김으로 보고
+      else { [void]$kept.Add(@{ name = $n; active = $false; cpu = $null; mem = $null; disk = $null }) }
+    }
     $servers = $kept
+  } else {
+    $servers = @($servers | Sort-Object @{ Expression = { $_.name } })
   }
   $judged = @($servers | ForEach-Object { Set-Judge $_ $Cfg.thresholds })
-  $sorted = @($judged | Sort-Object @{ Expression = { $LEVEL[$_.level] }; Descending = $true }, @{ Expression = { $_.name }; Descending = $false })
-  return , $sorted
+  return , $judged
 }
 
 # ---------------------------------------------------------------- 메인
 $cfg = Read-Config
 $mode = if ($Check) { 'check' } elseif ($TestTeams) { 'test-teams' } elseif ($DryRun) { 'dry-run' } else { 'send' }
 Write-Log 'INFO' "v$VERSION 시작 ($mode) console=$($cfg.apiBase) config=$Config"
-$sentAt = "$(Get-Stamp) (KST)"
+$now = [DateTime]::ParseExact((Get-Stamp), 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+$sentAt = '{0} ({1}) {2}' -f $now.ToString('yyyy-MM-dd'), '일월화수목금토'[[int]$now.DayOfWeek], $now.ToString('HH:mm')
 
 if ($TestTeams) {
-  $test = Set-Judge @{ name = 'test-server'; active = $true; cpu = 12; mem = 34; disk = 56 } $cfg.thresholds
+  $test = @(
+    @{ name = 'TEST-Server-Name-A'; active = $true; cpu = 23; mem = 61; disk = 48 },
+    @{ name = 'TEST-Server-Name-B'; active = $true; cpu = 94; mem = 83; disk = 47 },
+    @{ name = 'TEST-Server-Name-C'; active = $false; cpu = $null; mem = $null; disk = $null },
+    @{ name = 'TEST-Server-Name-Log-1'; active = $true; cpu = 15; mem = 46; disk = 89 }
+  ) | ForEach-Object { Set-Judge $_ $cfg.thresholds }
   $card = New-Card $cfg @(@{ name = '테스트'; servers = @($test) }) $sentAt "$($cfg.title) · 테스트"
   if ($DryRun) { Write-Output $JSON.Serialize($card); exit 0 }
   try { Send-Teams $cfg $card } catch { Stop-WithError "Teams 전송 실패: $_" }
