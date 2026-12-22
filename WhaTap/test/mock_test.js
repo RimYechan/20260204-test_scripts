@@ -1,15 +1,34 @@
 // [개발용] 가짜 와탭 콘솔 + 가짜 Teams 웹훅으로 PowerShell 스크립트 전체 흐름을 시험한다.
 // 업무용 VDI에서는 필요 없음 (Node.js가 있는 개발 PC에서만 실행)
-// 실행: node test/mock_test.js
+// 실행: node test/mock_test.js   (3묶음을 각자 폴더에서 동시에 실행. 묶음 하나만: node test/mock_test.js 1)
 'use strict';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 
-const ROOT = path.join(__dirname, '..');
-const OUT = path.join(__dirname, '_out');
-fs.mkdirSync(OUT, { recursive: true });
+const SRC = path.join(__dirname, '..');
+const PART = Number(process.argv[2] || 0);
+if (!PART) {
+  Promise.all([1, 2, 3].map((n) => new Promise((ok) => {
+    const p = spawn(process.execPath, [__filename, String(n)]); let o = '';
+    p.stdout.on('data', (d) => (o += d)); p.stderr.on('data', (d) => (o += d));
+    p.on('close', (code) => { console.log(`[묶음 ${n}] 종료코드 ${code}\n${o}`); ok({ code, o }); });
+  }))).then((r) => {
+    const n = (re) => r.reduce((x, y) => x + (y.o.match(re) || []).length, 0);
+    console.log(`통과 ${n(/^ok /gm)} / 실패 ${n(/^FAIL/gm)}`);
+    process.exitCode = r.every((x) => x.code === 0) ? 0 : 1;
+  });
+  return;
+}
+// 묶음마다 스크립트 사본·설정·로그·TEMP 를 따로 써서 서로 섞이지 않게 한다
+const OUT = path.join(__dirname, '_out', String(PART));
+const ROOT = path.join(OUT, 'app');
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(path.join(OUT, 'tmp'), { recursive: true });
+fs.mkdirSync(ROOT);
+for (const x of fs.readdirSync(SRC)) if (/\.(ps1|cmd|json)$/.test(x) && x !== 'whatap_config.json') fs.copyFileSync(path.join(SRC, x), path.join(ROOT, x));
+const ENV = { ...process.env, TEMP: path.join(OUT, 'tmp'), TMP: path.join(OUT, 'tmp') };
 
 const disk = (u) => ({ '/': { usedPercent: u, mountPoint: '/' }, '/data': { usedPercent: u / 2, mountPoint: '/data' } });
 const SM = { pname: '웹키퍼', values: { servers: [
@@ -42,10 +61,11 @@ srv.listen(0, '127.0.0.1', async () => {
   const run = (...a) => new Promise((ok, ng) => {
     // 실제 사용과 같게 run_report.cmd 실행기를 거친다
     require('child_process').execFile('cmd.exe', ['/c', path.join(ROOT, 'run_report.cmd'), '-Config', cfgPath, ...a],
-      { cwd: OUT }, (e, so, se) => (e ? ng(Object.assign(e, { so, se })) : ok(so)));
+      { cwd: OUT, env: ENV }, (e, so, se) => (e ? ng(Object.assign(e, { so, se })) : ok(so)));
   });
   const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
   try {
+    if (PART === 1) {
     await run();
     assert(seenHeaders['x-whatap-token'] === 'TESTTOKEN' && seenHeaders['x-whatap-pcode'] === '999', '와탭 헤더 전송');
     assert(received.length === 1, 'Teams 1건 수신');
@@ -56,12 +76,13 @@ srv.listen(0, '127.0.0.1', async () => {
     const cnt = card.body[1].columns.map((c) => c.items[1].text + c.items[0].text).join();
     assert(cnt === '정상2,주의1,위험2,중지1', '집계 2/1/2/1');
     const names = (c) => c.body.filter((b) => b.type === 'Container' && b.separator).map((b) => b.items[0].columns[0].items[0].text);
-    const issues = (c) => c.body.filter((b) => b.type === 'RichTextBlock').map((b) => b.inlines.map((i) => i.text).join(''));
+    const rows = (c) => c.body.filter((b) => b.type === 'Container' && b.separator).map((b) => b.items[0].columns.map((x) => x.items.filter((i) => i.type === 'TextBlock').map((i) => i.text).join('/')).join(' '));
     assert(txt.includes('"95%"'), 'wk-03 CPU 100-idle=95%');
     assert(txt.includes('"75%"'), 'wk-02 CPU usr+sys=75%');
     assert(txt.includes('"33%"'), 'wk-06 CPU infra_cpu 보조값');
     assert(txt.includes('"93%"'), 'wk-04 디스크 최댓값');
-    assert(issues(card).join('|') === '중지  wk-05  응답 없음|위험  wk-03  CPU 95%|위험  wk-04  MEM 85% · DISK 93%|주의  wk-02  CPU 75%', '문제 서버 요약: 심각한 순');
+    assert(rows(card).join('|') === 'wk-01 15% 40% 50%|wk-02/주의 75% 50% 60%|wk-03/위험 95% 70% 40%|wk-04/위험 30% 85% 93%|wk-05/중지 - - -|wk-06 33% 20% 50%', '서버별 한 줄: 이름·상태(정상은 생략)·수치');
+    for (const w of ['CPU', 'MEM', 'DISK']) assert((txt.match(new RegExp('"text":"' + w + '"', 'g')) || []).length === 1, w + ' 이름은 한 번만');
     assert(names(card).join() === 'wk-01,wk-02,wk-03,wk-04,wk-05,wk-06', 'servers 비움: 이름순');
     assert(!/[\u{1F000}-\u{1FFFF}\u2600-\u27BF]/u.test(txt), '이모지 없음');
     const imgs = txt.match(/data:image\/png;base64,[^"]+/g) || [];
@@ -91,6 +112,8 @@ srv.listen(0, '127.0.0.1', async () => {
     fs.writeFileSync(path.join(OUT, 'card_test.json'), JSON.stringify(received[0].attachments[0].content));
     SM.values.servers = keep;
 
+    }
+    if (PART === 2) {
     // sendMode=issues + 모두 정상 → 전송 안 함
     SM.values.servers = [SM.values.servers[0]]; received = [];
     const c2 = JSON.parse(fs.readFileSync(cfgPath)); c2.sendMode = 'issues'; fs.writeFileSync(cfgPath, JSON.stringify(c2));
@@ -98,7 +121,7 @@ srv.listen(0, '127.0.0.1', async () => {
 
     // servers 지정 + 응답에 없는 서버 → 중지로 보고
     c2.sendMode = 'always'; c2.servers = ['wk-01', 'wk-99']; fs.writeFileSync(cfgPath, JSON.stringify(c2));
-    await run(); assert(JSON.stringify(received[0]).includes('중지  "')&& JSON.stringify(received[0]).includes('wk-99'), '빠진 서버를 중지로 보고');
+    await run(); assert(JSON.stringify(received[0]).includes('"중지"') && JSON.stringify(received[0]).includes('wk-99'), '빠진 서버를 중지로 보고');
 
     // dry-run 은 전송 안 함
     received = []; const so = await run('-DryRun');
@@ -134,6 +157,8 @@ srv.listen(0, '127.0.0.1', async () => {
     try { await run('-Check'); assert(false, 'apiBase 누락 시 중단'); }
     catch (e) { assert(e.code === 1 && (e.se + e.so).includes('apiBase'), 'apiBase 누락 시 중단'); }
 
+    }
+    if (PART === 3) {
     // -Dump: 로그 문구가 조회 결과에 섞이지 않음
     const good = { apiBase: base, projects: [{ name: 'wk', pcode: 999, token: 'TESTTOKEN' }], teamsWebhookUrl: base + '/teams', servers: [], retries: 0 };
     fs.writeFileSync(cfgPath, JSON.stringify(good));
@@ -159,6 +184,7 @@ srv.listen(0, '127.0.0.1', async () => {
     await badCase('URL 줄바꿈', mk({ url: '"https://SECRETURL\n/abc"' }), ['7번째 줄', 'teamsWebhookUrl']);
     await badCase('닫는 괄호 없음', mk().replace(/\}\n$/, ''), ['닫는 괄호']);
 
+    }
     // 로그에 토큰 원문 없음
     const logs = fs.readdirSync(path.join(ROOT, 'logs')).map((f) => fs.readFileSync(path.join(ROOT, 'logs', f), 'utf8')).join('');
     assert(!logs.includes('TESTTOKEN'), '로그에 토큰 원문 없음');

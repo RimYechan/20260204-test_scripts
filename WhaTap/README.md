@@ -1,4 +1,4 @@
-# WhaTap → Teams 서버 리소스 현황 보고 (v1.3.0, PowerShell)
+# WhaTap → Teams 서버 리소스 현황 보고 (v1.3.1, PowerShell)
 
 사내 와탭 콘솔에서 리눅스 서버 6대의 CPU / 메모리 / 디스크 사용률을 가져와, 정해진 시간마다 Teams 채널에 카드로 올린다.
 **업무용 클라우드 VDI**에서 실행한다. 설치할 프로그램은 없다 (Windows PowerShell 5.1 기본 내장).
@@ -34,7 +34,7 @@
 
 | 파일 | 넣는 곳 | 하는 일 |
 |---|---|---|
-| `WhaTap_TeamsReport_v1.3.0.ps1` | `C:\WhaTapReport\` | 본체 |
+| `WhaTap_TeamsReport_v1.3.1.ps1` | `C:\WhaTapReport\` | 본체 |
 | `run_report.cmd` | `C:\WhaTapReport\` | 실행기 (스케줄러용) |
 | `whatap_config.example.json` | `C:\WhaTapReport\` | 설정 견본 |
 
@@ -50,7 +50,7 @@
 넣은 뒤 모습:
 ```
 C:\WhaTapReport\
- ├─ WhaTap_TeamsReport_v1.3.0.ps1
+ ├─ WhaTap_TeamsReport_v1.3.1.ps1
  ├─ run_report.cmd
  ├─ whatap_config.example.json
  └─ whatap_config.json        ← 3단계에서 만든다
