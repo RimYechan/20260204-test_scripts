@@ -7,3 +7,8 @@ WhaTap/whatap_config.json
 WhaTap/logs/
 WhaTap/dump/
 WhaTap/test/_out/
+
+# IPLookup: DB(재배포 금지)와 조회 목록
+IPLookup/**/*.mmdb
+IPLookup/**/*.txt
+IPLookup/**/__pycache__/
