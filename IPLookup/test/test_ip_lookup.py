@@ -2,6 +2,7 @@
 """가짜 DB로 하는 시험. 실행: python test/test_ip_lookup.py"""
 import csv
 import glob
+import gzip
 import importlib.util
 import ipaddress
 import os
@@ -160,10 +161,31 @@ class LookupTest(unittest.TestCase):
             self.assertEqual(tool.lookup(ip, None, None)[6], '형식 오류', ip)
         self.assertEqual(tool.clean(' "8[.]8[.]8[.]8", '), '8.8.8.8')
 
+    def test_dbip_gz(self):
+        gz = os.path.join(self.dir, 'dbip-country-lite-2026-12.mmdb.gz')
+        build(self.db, NETS + [('9.9.9.0/24', {'country': {
+            'iso_code': 'ZW', 'names': {'en': 'Zimbabwe', 'ko': '짐바브웨'}}})], 24, 6, PREFIX)
+        with open(self.db, 'rb') as src:
+            raw = src.read()
+        os.remove(self.db)
+        with gzip.open(gz, 'wb') as f:
+            f.write(raw)
+        code, out, err = self.run_tool('8.8.8.8', '9.9.9.9')
+        self.assertEqual(code, 0, err)
+        self.assertIn('US', out)
+        self.assertIn('짐바브웨', out)
+        with open(gz, 'rb') as f:
+            cut = f.read()[:-20]
+        with open(gz, 'wb') as f:
+            f.write(cut)
+        code, _, err = self.run_tool('8.8.8.8')
+        self.assertEqual(code, 2)
+        self.assertIn('손상됨', err)
+
     def test_cli(self):
         code, _, err = self.run_tool('8.8.8.8')
         self.assertEqual(code, 2)
-        self.assertIn('GeoLite2-Country.mmdb 없음', err)
+        self.assertIn('국가 DB', err)
 
         build(self.db, NETS, 24, 6, PREFIX, epoch=time.time() - 40 * 86400)
         sub = os.path.join(self.dir, 'GeoLite2-ASN_20261228')

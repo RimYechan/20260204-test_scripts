@@ -8,7 +8,8 @@ WhaTap/logs/
 WhaTap/dump/
 WhaTap/test/_out/
 
-# IPLookup: DB(재배포 금지)와 조회 목록
+# IPLookup: DB와 조회 목록
 IPLookup/**/*.mmdb
+IPLookup/**/*.mmdb.gz
 IPLookup/**/*.txt
 IPLookup/**/__pycache__/

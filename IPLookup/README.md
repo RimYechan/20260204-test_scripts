@@ -1,4 +1,4 @@
-# IP 국가조회 도구 (v1.0.0)
+# IP 국가조회 도구 (v1.1.0)
 
 IP 목록을 넣으면 국내/해외, 국가, 소유기관을 표나 엑셀용 CSV로 보여 준다.
 
@@ -14,39 +14,38 @@ IP 목록을 넣으면 국내/해외, 국가, 소유기관을 표나 엑셀용 C
 
 ## 2. 폴더에 파일 넣기
 1. 폴더를 만든다: `C:\IPLookup` (권한이 없으면 `C:\Users\<본인계정>\IPLookup`. 아래 경로도 바꿔 읽는다)
-2. 이 GitHub 폴더에서 `ip_lookup_v1.0.0.py`를 연다 → 오른쪽 위 **Download raw file** 버튼 → 위 폴더에 넣는다.
+2. 이 GitHub 폴더에서 `ip_lookup_v1.1.0.py`를 연다 → 오른쪽 위 **Download raw file** 버튼 → 위 폴더에 넣는다.
    - 복사·붙여넣기로 옮길 때는 메모장에서 인코딩 **UTF-8**, 파일 형식 **모든 파일**로 저장한다.
 
 `test` 폴더와 문서 파일은 회사 PC에 필요 없다.
 
-## 3. DB 파일 받기 (MaxMind 무료 계정)
-MaxMind는 IP별 국가 정보를 만드는 회사이고, GeoLite2는 그 회사의 무료 DB다.
+## 3. DB 파일 받기 (가입 없음)
+DB-IP는 IP별 국가 정보를 만드는 회사이고, **Lite**는 그 회사의 무료 DB다.
 
-1. 가입: https://www.maxmind.com/en/create-account
-2. 로그인 후 **Download Files** 메뉴: https://www.maxmind.com/en/accounts/current/geoip/downloads
-3. **MMDB** 형식으로 받는다. (CSV 형식은 쓸 수 없음)
+| DB | 받는 곳 | 필요 여부 | 내용 |
+|---|---|---|---|
+| IP to Country Lite | https://db-ip.com/db/download/ip-to-country-lite | 필수 | 국가 |
+| IP to ASN Lite | https://db-ip.com/db/download/ip-to-asn-lite | 선택 | 소유기관, ASN(통신망 번호) |
 
-| DB | 필요 여부 | 내용 |
-|---|---|---|
-| GeoLite2 Country | 필수 | 국가 |
-| GeoLite2 ASN | 선택 | 소유기관, ASN(통신망 번호) |
-
-4. 압축을 풀어 `.mmdb` 파일을 `C:\IPLookup`에 넣는다. 압축에서 나온 폴더째 넣어도 찾는다.
-   - `.tar.gz`인데 풀 프로그램이 없으면, 받은 폴더에서 `tar -xf 파일이름.tar.gz`
+1. 위 페이지에서 이용 조건(CC BY 4.0, 출처 표시)을 확인하고 동의란에 체크한다.
+2. **MMDB** 쪽 다운로드 버튼을 누른다. (CSV 형식은 쓸 수 없음. Lite가 아닌 것은 유료)
+3. 받은 `.mmdb.gz` 파일을 **압축을 풀지 말고 그대로** `C:\IPLookup`에 넣는다. (풀어서 넣어도 된다)
 
 넣은 뒤 모습:
 ```
 C:\IPLookup\
- ├─ ip_lookup_v1.0.0.py
- ├─ GeoLite2-Country.mmdb
- └─ GeoLite2-ASN.mmdb
+ ├─ ip_lookup_v1.1.0.py
+ ├─ dbip-country-lite-2026-12.mmdb.gz
+ └─ dbip-asn-lite-2026-12.mmdb.gz
 ```
+
+이미 MaxMind의 `GeoLite2-Country.mmdb`, `GeoLite2-ASN.mmdb`가 있으면 그것도 쓸 수 있다.
 
 ## 4. 첫 실행
 Anaconda Prompt에서:
 ```
 cd /d C:\IPLookup
-python ip_lookup_v1.0.0.py 8.8.8.8 168.126.63.1 192.168.0.1 999.1.1.1
+python ip_lookup_v1.1.0.py 8.8.8.8 168.126.63.1 192.168.0.1 999.1.1.1
 ```
 
 이렇게 나오면 정상이다.
@@ -69,7 +68,7 @@ python ip_lookup_v1.0.0.py 8.8.8.8 168.126.63.1 192.168.0.1 999.1.1.1
    - `1.2.3.0/24` 같은 대역과 `1.2.3.4:80` 같은 포트 표기는 형식 오류로 나온다.
 2. 실행한다.
    ```
-   python ip_lookup_v1.0.0.py -f 목록.txt -o 결과.csv
+   python ip_lookup_v1.1.0.py -f 목록.txt -o 결과.csv
    ```
 3. `결과.csv`를 엑셀로 연다. 같은 이름으로 다시 실행하면 **덮어쓴다**.
 
@@ -91,11 +90,15 @@ python ip_lookup_v1.0.0.py 8.8.8.8 168.126.63.1 192.168.0.1 999.1.1.1
 | `python`을 찾을 수 없음 | 일반 명령창 대신 Anaconda Prompt에서 실행 |
 | `can't open file` | `cd /d C:\IPLookup`을 먼저 실행, 파일 이름 확인 |
 | `SyntaxError` | Python 3인지 확인. 붙여넣어 만든 파일이면 UTF-8로 다시 저장 |
-| `GeoLite2-Country.mmdb 없음` | 화면에 나온 폴더에 DB 파일 넣기 |
-| `mmdb 파일이 아니거나 손상됨` | MMDB 형식으로 다시 받아 압축 풀기 |
+| `국가 DB(...) 없음` | 화면에 나온 폴더에 DB 파일 넣기 |
+| `손상됨` | MMDB 형식으로 다시 받기 |
 | `저장 실패` | 엑셀에서 열어 둔 결과 파일을 닫고 다시 실행 |
 
 ## DB 교체
-- DB가 30일을 넘으면 실행할 때 알려 준다. 3단계처럼 새로 받아 바꿔 넣는다.
-- MaxMind 이용 조건상 새 DB가 나오면 30일 안에 이전 DB를 삭제해야 한다.
-- DB와 IP 목록(`.mmdb`, `.txt`, `.csv`)은 이 공개 저장소에 올리지 않는다. (`.gitignore`로 제외)
+- DB-IP Lite는 매월 새로 나온다. 35일을 넘으면 실행할 때 알려 준다.
+- 3단계처럼 새 파일을 받아 넣으면 가장 최근 DB를 자동으로 쓴다. 이전 파일은 지워도 된다.
+- MaxMind DB를 쓰는 경우: 새 DB가 나오면 30일 안에 이전 DB를 삭제해야 한다. (MaxMind 이용 조건)
+- DB와 IP 목록은 이 공개 저장소에 올리지 않는다. (`.gitignore`로 제외)
+
+## 출처
+[IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0). 조회 결과를 문서나 웹 페이지에 실을 때도 이 출처를 적는다.
